@@ -1,0 +1,29 @@
+services:
+  server:
+    build: ./server
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./flows:/app/flows:ro      # edit flows on the VPS, then /reload in Telegram
+      - server_data:/app/data      # SQLite run history + screenshots
+    expose:
+      - "8000"                     # only reachable through Caddy
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [server]
+    env_file: .env                 # provides DOMAIN
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  server_data:
+  caddy_data:
+  caddy_config:

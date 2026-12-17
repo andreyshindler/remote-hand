@@ -1,0 +1,390 @@
+"""Telegram bot: commands, run reports and Approve/Cancel buttons for ``confirm`` steps."""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import io
+import json
+import logging
+from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
+
+from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
+
+from .db import Run, StepRecord
+from .devices import DeviceError, DeviceOffline
+from .flows import Flow
+from .runs import RunRejected, as_utc
+from .uitree import count_nodes, render_outline
+
+if TYPE_CHECKING:
+    from .app import Services
+
+log = logging.getLogger(__name__)
+
+CAPTION_LIMIT = 1024
+MESSAGE_LIMIT = 4096
+
+COMMANDS = [
+    ("flows", "List flows"),
+    ("run", "Run a flow: /run <flow> [force]"),
+    ("screen", "Screenshot of the device now"),
+    ("dump", "UI tree of the current screen (file)"),
+    ("abort", "Abort the running flow"),
+    ("status", "Devices, active run, schedules, recent runs"),
+    ("pause", "Pause all schedules"),
+    ("resume", "Resume all schedules"),
+    ("reload", "Reload flows from disk"),
+    ("help", "Show help"),
+]
+
+HELP = """RemoteHand bot
+
+/flows – list flows
+/run <flow> [force] [device] – run a flow now (force skips the rate limit)
+/screen [device] – screenshot now
+/dump [device] – UI tree as a file, for writing flows
+/abort [device] – abort the running flow
+/status – devices, running flow, schedules, recent runs
+/pause, /resume – pause or resume all schedules
+/reload – reload flow files after editing them"""
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _fmt_age(t: dt.datetime | None) -> str:
+    if t is None:
+        return "never"
+    secs = int((dt.datetime.now(dt.timezone.utc) - as_utc(t)).total_seconds())
+    if secs < 60:
+        return f"{secs}s ago"
+    if secs < 3600:
+        return f"{secs // 60}m ago"
+    if secs < 86400:
+        return f"{secs // 3600}h ago"
+    return f"{secs // 86400}d ago"
+
+
+def describe_failure(run: Run, flow: Flow | None) -> str:
+    if run.failed_index is None:
+        return run.error or "unknown error"
+    step = ""
+    if flow and 0 <= run.failed_index < len(flow.steps):
+        step = " " + flow.steps[run.failed_index].describe()
+    return f"step {run.failed_index + 1}{step}: {run.error or 'failed'}"
+
+
+def format_run_result(run: Run, steps: list[StepRecord], flow: Flow | None) -> str:
+    dur = ""
+    if run.finished_at:
+        secs = (as_utc(run.finished_at) - as_utc(run.created_at)).total_seconds()
+        dur = f", {secs:.0f}s"
+    head = f"run {run.id} on {run.device}, via {run.source}{dur}"
+    if run.status == "success":
+        return f"✅ {run.flow} succeeded\n{head}"
+    if run.status == "aborted":
+        return f"⏹ {run.flow} aborted\n{head}\n{describe_failure(run, flow)}"
+    return f"❌ {run.flow} failed\n{head}\n{describe_failure(run, flow)}"
+
+
+class TelegramBot:
+    def __init__(self, svc: "Services"):
+        self.svc = svc
+        s = svc.settings
+        self.allowed = set(s.telegram_allowed_users)
+        self.tz = ZoneInfo(s.timezone)
+        self.app = Application.builder().token(s.telegram_bot_token).build()
+        # run_id -> [(chat_id, message_id, has_photo)]
+        self.confirm_messages: dict[str, list[tuple[int, int, bool]]] = {}
+
+        only_allowed = filters.User(user_id=list(self.allowed))
+        handlers = {
+            "start": self.cmd_help, "help": self.cmd_help, "flows": self.cmd_flows,
+            "run": self.cmd_run, "screen": self.cmd_screen, "dump": self.cmd_dump,
+            "abort": self.cmd_abort, "pause": self.cmd_pause, "resume": self.cmd_resume,
+            "status": self.cmd_status, "reload": self.cmd_reload,
+        }
+        for name, fn in handlers.items():
+            self.app.add_handler(CommandHandler(name, fn, filters=only_allowed))
+        self.app.add_handler(CallbackQueryHandler(self.on_callback, pattern=r"^cf:"))
+        self.app.add_error_handler(self.on_error)
+
+        svc.runs.listeners.started.append(self.on_run_started)
+        svc.runs.listeners.finished.append(self.on_run_finished)
+        svc.runs.listeners.confirm.append(self.on_confirm_request)
+        svc.runs.listeners.confirm_resolved.append(self.on_confirm_resolved)
+        svc.scheduler.notify.append(self.broadcast)
+
+    # -- lifecycle -------------------------------------------------------------
+
+    async def start(self) -> None:
+        await self.app.initialize()
+        try:
+            await self.app.bot.set_my_commands([BotCommand(c, d) for c, d in COMMANDS])
+        except TelegramError as e:
+            log.warning("Could not set bot commands: %s", e)
+        await self.app.start()
+        await self.app.updater.start_polling(drop_pending_updates=True)
+        log.info("Telegram bot started (allowed users: %s)", sorted(self.allowed))
+
+    async def stop(self) -> None:
+        try:
+            if self.app.updater and self.app.updater.running:
+                await self.app.updater.stop()
+            if self.app.running:
+                await self.app.stop()
+            await self.app.shutdown()
+        except Exception:  # noqa: BLE001
+            log.exception("Error while stopping the Telegram bot")
+
+    # -- helpers ---------------------------------------------------------------
+
+    async def broadcast(self, text: str, photo: bytes | None = None, markup=None) -> list:
+        sent = []
+        for chat_id in self.allowed:
+            try:
+                if photo:
+                    m = await self.app.bot.send_photo(
+                        chat_id, photo=photo, caption=_clip(text, CAPTION_LIMIT),
+                        reply_markup=markup,
+                    )
+                else:
+                    m = await self.app.bot.send_message(
+                        chat_id, _clip(text, MESSAGE_LIMIT), reply_markup=markup
+                    )
+                sent.append(m)
+            except TelegramError as e:
+                log.warning("Telegram send to %s failed: %s "
+                            "(has this user sent /start to the bot?)", chat_id, e)
+        return sent
+
+    def _device_arg(self, args: list[str]) -> str:
+        return args[0] if args else self.svc.settings.default_device
+
+    def _local(self, t: dt.datetime | None) -> str:
+        if t is None:
+            return "—"
+        return as_utc(t).astimezone(self.tz).strftime("%a %d %b %H:%M")
+
+    # -- commands --------------------------------------------------------------
+
+    async def cmd_help(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        await update.effective_message.reply_text(HELP)
+
+    async def cmd_flows(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        store = self.svc.flows
+        lines = []
+        for name in sorted(store.flows):
+            f = store.flows[name]
+            line = f"• {name}"
+            if f.description:
+                line += f" – {f.description}"
+            if f.schedule:
+                if f.schedule.enabled:
+                    nxt = self.svc.scheduler.next_run(f)
+                    line += f"\n   ⏰ {f.schedule.cron} ({f.schedule.timezone}), next: {self._local(nxt)}"
+                else:
+                    line += "\n   ⏰ schedule disabled"
+            if f.has_confirm:
+                line += "\n   🟡 asks for confirmation"
+            lines.append(line)
+        if not lines:
+            lines.append(f"No flows in {store.directory}.")
+        for src, err in store.errors.items():
+            lines.append(f"⚠️ {src}: {err}")
+        if self.svc.scheduler.paused:
+            lines.append("\n⏸ Schedules are paused (/resume).")
+        await update.effective_message.reply_text(_clip("\n".join(lines), MESSAGE_LIMIT))
+
+    async def cmd_run(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        args = list(ctx.args or [])
+        if not args:
+            names = ", ".join(sorted(self.svc.flows.flows)) or "none"
+            await update.effective_message.reply_text(f"Usage: /run <flow> [force]\nFlows: {names}")
+            return
+        name = args.pop(0)
+        force = False
+        device = None
+        for a in args:
+            if a.lower() in ("force", "-f", "--force"):
+                force = True
+            else:
+                device = a
+        try:
+            run = await self.svc.runs.start(name, device=device, source="telegram", force=force)
+        except RunRejected as e:
+            await update.effective_message.reply_text(f"🚫 {e}")
+            return
+        await update.effective_message.reply_text(
+            f"▶️ Started {run.flow} on {run.device} (run {run.id})"
+        )
+
+    async def cmd_screen(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        device = self._device_arg(ctx.args or [])
+        try:
+            b64 = await self.svc.hub.request(device, "screenshot")
+        except (DeviceOffline, DeviceError) as e:
+            await update.effective_message.reply_text(f"🚫 {e}")
+            return
+        await update.effective_message.reply_photo(
+            base64.b64decode(b64), caption=f"{device} · {self._local(dt.datetime.now(dt.timezone.utc))}"
+        )
+
+    async def cmd_dump(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        device = self._device_arg(ctx.args or [])
+        try:
+            tree = await self.svc.hub.request(device, "dump_ui")
+        except (DeviceOffline, DeviceError) as e:
+            await update.effective_message.reply_text(f"🚫 {e}")
+            return
+        stamp = dt.datetime.now(self.tz).strftime("%Y%m%d-%H%M%S")
+        outline = render_outline(tree)
+        pkg = ""
+        if isinstance(tree, dict):
+            wins = tree.get("windows") or []
+            active = next((w for w in wins if w.get("active")), wins[0] if wins else {})
+            pkg = active.get("package") or ""
+        msg = update.effective_message
+        await msg.reply_document(
+            io.BytesIO(outline.encode()), filename=f"ui-{stamp}.txt",
+            caption=f"{device} · {pkg} · {count_nodes(tree)} nodes (readable outline)",
+        )
+        await msg.reply_document(
+            io.BytesIO(json.dumps(tree, ensure_ascii=False, indent=1).encode()),
+            filename=f"ui-{stamp}.json", caption="full tree (JSON)",
+        )
+
+    async def cmd_abort(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        device = self._device_arg(ctx.args or [])
+        try:
+            result = await self.svc.runs.abort(device)
+        except RunRejected as e:
+            result = f"🚫 {e}"
+        await update.effective_message.reply_text(result)
+
+    async def cmd_pause(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        self.svc.scheduler.pause()
+        await update.effective_message.reply_text("⏸ All schedules paused. /resume to turn them back on.")
+
+    async def cmd_resume(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        self.svc.scheduler.resume()
+        await update.effective_message.reply_text("▶️ Schedules resumed.")
+
+    async def cmd_reload(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        store = self.svc.flows.reload()
+        self.svc.scheduler.sync()
+        text = f"🔄 Loaded {len(store.flows)} flow(s): {', '.join(sorted(store.flows)) or '—'}"
+        for src, err in store.errors.items():
+            text += f"\n⚠️ {src}: {err}"
+        await update.effective_message.reply_text(_clip(text, MESSAGE_LIMIT))
+
+    async def cmd_status(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        svc = self.svc
+        lines = ["📟 Devices"]
+        for d in svc.hub.list():
+            if d.connected:
+                extra = []
+                if d.app_version:
+                    extra.append(f"app {d.app_version}")
+                st = d.status
+                if "battery" in st:
+                    extra.append(f"🔋{st['battery']}%" + ("⚡" if st.get("charging") else ""))
+                if st.get("accessibility") is False:
+                    extra.append("⚠️ accessibility OFF")
+                lines.append(f"🟢 {d.name} – online, seen {_fmt_age(d.last_seen)}"
+                             + (f" ({', '.join(extra)})" if extra else ""))
+            else:
+                lines.append(f"🔴 {d.name} – offline, last seen {_fmt_age(d.last_seen)}")
+            active = svc.runs.active_for(d.name)
+            if active:
+                state = "waiting for confirmation" if (
+                    active.confirm and not active.confirm.decided) else "running"
+                lines.append(f"   ▶️ {active.flow.name} (run {active.run_id}) – {state}")
+
+        lines.append("")
+        lines.append("⏸ Schedules PAUSED" if svc.scheduler.paused else "⏰ Schedules active")
+        for f in svc.flows.flows.values():
+            if f.schedule and f.schedule.enabled:
+                lines.append(f"   {f.name}: next {self._local(svc.scheduler.next_run(f))}")
+
+        recent = svc.db.recent_runs(limit=5)
+        if recent:
+            lines.append("")
+            lines.append("🕘 Recent runs")
+            icons = {"success": "✅", "failed": "❌", "aborted": "⏹",
+                     "running": "▶️", "awaiting_confirm": "🟡"}
+            for r in recent:
+                lines.append(f"{icons.get(r.status, '•')} {r.flow} · {self._local(r.created_at)}"
+                             f" · {r.source} · {r.id}")
+        await update.effective_message.reply_text(_clip("\n".join(lines), MESSAGE_LIMIT))
+
+    # -- confirm buttons ---------------------------------------------------------
+
+    async def on_callback(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        user = update.effective_user
+        if user is None or user.id not in self.allowed:
+            await q.answer("Not allowed", show_alert=True)
+            return
+        try:
+            _, run_id, choice = (q.data or "").split(":", 2)
+        except ValueError:
+            await q.answer("Bad button")
+            return
+        approved = choice == "1"
+        who = user.username or user.first_name or str(user.id)
+        try:
+            result = await self.svc.runs.respond_confirm(run_id, approved, by=who)
+        except RunRejected as e:
+            await q.answer(str(e), show_alert=True)
+            await self._close_confirm(run_id, "⌛ no longer pending")
+            return
+        await q.answer("Approved ✅" if result == "approved" else "Cancelled")
+
+    async def _close_confirm(self, run_id: str, note: str) -> None:
+        for chat_id, message_id, _has_photo in self.confirm_messages.pop(run_id, []):
+            try:
+                await self.app.bot.edit_message_reply_markup(chat_id, message_id, reply_markup=None)
+                await self.app.bot.send_message(chat_id, note, reply_to_message_id=message_id)
+            except TelegramError as e:
+                log.debug("Could not update confirm message: %s", e)
+
+    # -- run listeners -------------------------------------------------------------
+
+    async def on_run_started(self, run: Run, flow: Flow) -> None:
+        if run.source == "telegram":
+            return  # the command already replied
+        icon = "⏰" if run.source == "schedule" else "▶️"
+        await self.broadcast(f"{icon} Starting {run.flow} on {run.device} (run {run.id}, via {run.source})")
+
+    async def on_confirm_request(self, run: Run, message: str, image: bytes | None) -> None:
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Approve", callback_data=f"cf:{run.id}:1"),
+            InlineKeyboardButton("✖️ Cancel", callback_data=f"cf:{run.id}:0"),
+        ]])
+        text = f"🟡 {run.flow}: {message}\n(run {run.id} on {run.device})"
+        sent = await self.broadcast(text, photo=image, markup=markup)
+        self.confirm_messages[run.id] = [(m.chat_id, m.message_id, bool(image)) for m in sent]
+
+    async def on_confirm_resolved(self, run: Run, approved: bool, by: str) -> None:
+        note = f"✅ Approved by {by}" if approved else f"✖️ Cancelled by {by}"
+        await self._close_confirm(run.id, note)
+
+    async def on_run_finished(self, run: Run, steps: list[StepRecord], image: bytes | None) -> None:
+        if run.id in self.confirm_messages:
+            await self._close_confirm(run.id, "⌛ confirmation closed: the run ended")
+        text = format_run_result(run, steps, self.svc.flows.get(run.flow))
+        await self.broadcast(text, photo=image)
+
+    async def on_error(self, update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        log.error("Telegram handler error: %s", ctx.error, exc_info=ctx.error)
+        if isinstance(update, Update) and update.effective_message:
+            try:
+                await update.effective_message.reply_text(f"⚠️ Error: {ctx.error}")
+            except TelegramError:
+                pass

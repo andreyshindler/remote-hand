@@ -1,0 +1,16 @@
+# Caddy gets and renews a Let's Encrypt certificate for $DOMAIN automatically.
+# The tablet connects to wss://$DOMAIN/ws/device; REST API is https://$DOMAIN/...
+{$DOMAIN} {
+	encode gzip
+
+	# WebSocket upgrade is handled transparently by reverse_proxy.
+	reverse_proxy server:8000 {
+		# keep idle device sockets open (the agent pings every 30 s anyway)
+		flush_interval -1
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

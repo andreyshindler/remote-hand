@@ -1,0 +1,24 @@
+# Example: reorder the usual coffee every weekday morning (Sun–Thu in Israel).
+# Replace the package name and the texts with what /dump shows for your app,
+# then set `enabled: true` and send /reload in Telegram.
+name: coffee_morning
+description: Reorder my usual coffee for pickup
+device: tablet
+schedule:
+  cron: "45 7 * * *"            # minute hour day-of-month month day-of-week
+  timezone: Asia/Jerusalem
+  skip_days: [fri, sat]
+  skip_dates:
+    - 2026-12-25                  # a single day
+    - 2027-08-01..2027-08-14      # a vacation (inclusive range)
+  enabled: false                  # flip to true once the flow works
+steps:
+  - launch: { package: "com.example.coffee", fresh: true }
+  - wait_for: { text: "Reorder", timeout_ms: 15000 }
+  - click: { text: "Reorder" }
+  - wait_for: { textContains: "Checkout" }
+  - click: { textContains: "Checkout" }
+  - confirm: { message: "Order usual coffee?", timeout_ms: 120000 }
+  - click: { text: "Pay" }
+  - wait_for: { textContains: "Order received", timeout_ms: 20000 }
+  - screenshot: {}

@@ -1,0 +1,15 @@
+# Acceptance test flow: open Settings, tap "Display", take a screenshot.
+# Run it from Telegram with:  /run settings_display
+name: settings_display
+description: Open Settings → Display and take a screenshot
+device: tablet
+rate_limit_minutes: 0        # harmless flow, no rate limit
+steps:
+  - launch: { package: "com.android.settings", fresh: true }
+  - wait_for: { textContains: "Settings", timeout_ms: 15000 }
+  # "Display" may be below the fold on some tablets: scroll until it shows up.
+  - scroll: { direction: down, until: { text: "Display" }, max_swipes: 8, optional: true }
+  - click: { text: "Display" }
+  - wait_for: { textContains: "Brightness", timeout_ms: 10000, optional: true }
+  - screenshot: {}
+  - home
