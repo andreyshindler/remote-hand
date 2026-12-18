@@ -12,4 +12,3 @@ steps:
   - click: { text: "Display" }
   - wait_for: { textContains: "Brightness", timeout_ms: 10000, optional: true }
   - screenshot: {}
-  - home
