@@ -162,6 +162,7 @@ object UiFinder {
             if (n.isLongClickable) put("longClickable", true)
             if (n.isScrollable) put("scrollable", true)
             if (n.isEditable) put("editable", true)
+            @Suppress("DEPRECATION") // isChecked is fine for checkable nodes on all API levels
             if (n.isCheckable) put("checked", n.isChecked)
             if (n.isSelected) put("selected", true)
             if (n.isFocused) put("focused", true)

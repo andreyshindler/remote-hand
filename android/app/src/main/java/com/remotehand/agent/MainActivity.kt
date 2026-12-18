@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -127,7 +128,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun SettingsScreen(prefs: Prefs, tick: Int) {
-    val activity = androidx.compose.ui.platform.LocalContext.current as MainActivity
+    val activity = LocalActivity.current as MainActivity
     val agent = remember { Agent.get(activity) }
     val link by agent.connection.state.collectAsState()
     val handRunning by HandService.running.collectAsState()

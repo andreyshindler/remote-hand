@@ -1,5 +1,6 @@
 package com.remotehand.agent
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -120,6 +121,7 @@ class Agent private constructor(private val app: Context) {
         private const val NO_ACCESSIBILITY =
             "Accessibility service is not enabled on the device (Settings → Accessibility → RemoteHand)"
 
+        @SuppressLint("StaticFieldLeak") // holds the application context only
         @Volatile private var instance: Agent? = null
 
         fun get(context: Context): Agent =
