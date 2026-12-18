@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">RemoteHand</string>
+    <string name="accessibility_label">RemoteHand</string>
+    <string name="accessibility_description">Lets your own RemoteHand server tap through apps on this tablet (for example, reordering coffee). It reads the screen and performs taps only when your server runs a flow or asks for a screenshot or UI dump.</string>
+</resources>
