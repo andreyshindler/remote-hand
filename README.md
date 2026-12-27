@@ -67,6 +67,27 @@ open). The Python server is only reachable through Caddy.
 
 Updating later: `git pull && docker compose up -d --build`.
 
+### Already running nginx on the VPS?
+
+Skip Caddy: nginx terminates TLS and forwards to the server on `127.0.0.1:8765`.
+
+```bash
+docker compose -f docker-compose.nginx.yml up -d --build      # server only, no Caddy
+curl http://127.0.0.1:8765/health
+
+sudo cp deploy/nginx-remotehand.conf /etc/nginx/sites-available/remotehand
+sudo nano /etc/nginx/sites-available/remotehand              # replace hand.example.com
+sudo ln -s /etc/nginx/sites-available/remotehand /etc/nginx/sites-enabled/
+sudo nginx -t && sudo systemctl reload nginx
+sudo certbot --nginx -d hand.example.com                     # HTTPS certificate
+curl https://hand.example.com/health
+```
+
+The config includes the WebSocket `Upgrade` headers and a 1-hour read timeout,
+which the tablet's connection needs. If port 8765 is taken, set `RH_PORT` in
+`.env` and change it in the nginx file too. Use `-f docker-compose.nginx.yml`
+with every `docker compose` command (`logs`, `ps`, `up`).
+
 ## 2. Create the Telegram bot
 
 1. In Telegram, open **@BotFather** → `/newbot` → choose a name and a username.

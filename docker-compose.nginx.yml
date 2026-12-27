@@ -1,0 +1,20 @@
+# Use this instead of docker-compose.yml when the VPS already runs nginx
+# (nginx terminates TLS and proxies to the server; Caddy is not started).
+#
+#   docker compose -f docker-compose.nginx.yml up -d --build
+#
+# The server listens on 127.0.0.1 only; nginx reaches it there.
+# Change the port with RH_PORT in .env if 8765 is taken.
+services:
+  server:
+    build: ./server
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./flows:/app/flows:ro      # edit flows on the VPS, then /reload in Telegram
+      - server_data:/app/data      # SQLite run history + screenshots
+    ports:
+      - "127.0.0.1:${RH_PORT:-8765}:8000"
+
+volumes:
+  server_data:
