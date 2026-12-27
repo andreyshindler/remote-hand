@@ -35,6 +35,14 @@ def _parse_int_list(raw: str) -> set[int]:
     return out
 
 
+PLACEHOLDER_MARKER = "change-me"
+
+
+def is_placeholder(token: str) -> bool:
+    """True for the example values from .env.example, which must never be accepted."""
+    return PLACEHOLDER_MARKER in token.lower()
+
+
 @dataclass
 class Settings:
     api_token: str = ""
@@ -80,6 +88,13 @@ class Settings:
     def validate(self) -> list[str]:
         """Return a list of human-readable configuration problems."""
         problems = []
+        if is_placeholder(self.api_token):
+            problems.append("API_TOKEN still has the example value from .env.example: "
+                            "the REST API is disabled until you set a random token")
+        for name, tok in self.device_tokens.items():
+            if is_placeholder(tok):
+                problems.append(f"device token for {name!r} still has the example value: "
+                                "that device cannot connect until you set a random token")
         if not self.api_token:
             problems.append("API_TOKEN is not set: the REST API will reject every request")
         elif len(self.api_token) < 16:

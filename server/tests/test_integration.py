@@ -409,3 +409,17 @@ def test_watchdog_times_out_runs(settings):
         wait_until(lambda: run_status(c, run_id)["status"] == RunStatus.FAILED)
         assert "timed out" in run_status(c, run_id)["error"]
         ws.__exit__(None, None, None)
+
+
+def test_placeholder_tokens_are_refused(settings):
+    settings.api_token = "change-me-to-a-long-random-string"
+    settings.device_tokens = {"tablet": "change-me-to-another-long-random-string"}
+    assert any("example value" in p for p in settings.validate())
+    with TestClient(create_app(settings, enable_telegram=False)) as c:
+        r = c.get("/devices", headers={"Authorization": f"Bearer {settings.api_token}"})
+        assert r.status_code == 503
+        ws, sock = connect(c, token=settings.device_tokens["tablet"])
+        with pytest.raises(WebSocketDisconnect) as ei:
+            sock.receive_json()
+        assert ei.value.code == P.CLOSE_AUTH_FAILED
+        ws.__exit__(None, None, None)

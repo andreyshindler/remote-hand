@@ -18,7 +18,7 @@ from pydantic import ValidationError
 
 from . import __version__
 from . import protocol as P
-from .config import Settings
+from .config import Settings, is_placeholder
 from .db import Database, Run, StepRecord
 from .devices import DeviceError, DeviceHub, DeviceOffline
 from .flows import FlowStore
@@ -159,7 +159,7 @@ def create_app(settings: Settings | None = None, enable_telegram: bool = True) -
     bearer = HTTPBearer(auto_error=False)
 
     def require_token(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> None:
-        if not settings.api_token:
+        if not settings.api_token or is_placeholder(settings.api_token):
             raise HTTPException(503, "API_TOKEN is not configured on the server")
         if creds is None or not secrets.compare_digest(creds.credentials, settings.api_token):
             raise HTTPException(401, "invalid or missing bearer token",

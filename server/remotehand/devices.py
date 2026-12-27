@@ -12,6 +12,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel
 
 from . import protocol as P
+from .config import is_placeholder
 from .db import utcnow
 
 log = logging.getLogger(__name__)
@@ -72,7 +73,9 @@ class DeviceHub:
 
     def check_token(self, device: str, token: str) -> bool:
         expected = self.device_tokens.get(device)
-        return expected is not None and secrets.compare_digest(expected, token)
+        if expected is None or is_placeholder(expected):
+            return False
+        return secrets.compare_digest(expected, token)
 
     async def register(self, hello: P.Hello, ws: Sender) -> DeviceConnection:
         old = self.connections.get(hello.device)
