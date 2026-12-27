@@ -88,6 +88,37 @@ which the tablet's connection needs. If port 8765 is taken, set `RH_PORT` in
 `.env` and change it in the nginx file too. Use `-f docker-compose.nginx.yml`
 with every `docker compose` command (`logs`, `ps`, `up`).
 
+### Auto-deploy (cron)
+
+`deploy/autodeploy.sh` checks GitHub for new commits on the checked-out branch. On a
+change it fast-forwards, rebuilds the container if `server/` changed (or just reloads
+flows if only `flows/` changed), and sends a Telegram note. It never touches `.env`,
+and it stops with an error instead of overwriting local edits to tracked files.
+
+```bash
+cd ~/projects/remote-hand
+git fetch                       # must work without a password prompt (see below)
+chmod +x deploy/autodeploy.sh
+./deploy/autodeploy.sh          # silent when there is nothing new
+crontab -e                      # add the line below
+```
+```
+*/5 * * * * $HOME/projects/remote-hand/deploy/autodeploy.sh >> $HOME/projects/remote-hand/deploy/autodeploy.log 2>&1
+```
+
+If `git fetch` asks for a password, cron can't answer it. Use a read-only deploy key:
+`ssh-keygen -t ed25519 -f ~/.ssh/remotehand_deploy -N ""`, add the `.pub` file in
+GitHub → repo → Settings → Deploy keys (leave "write access" off), then
+`git remote set-url origin git@github.com-remotehand:OWNER/remote-hand.git` with this in
+`~/.ssh/config`:
+```
+Host github.com-remotehand
+    HostName github.com
+    IdentityFile ~/.ssh/remotehand_deploy
+    IdentitiesOnly yes
+```
+A new APK still has to be installed on the tablet by hand; the Telegram note says when.
+
 ## 2. Create the Telegram bot
 
 1. In Telegram, open **@BotFather** → `/newbot` → choose a name and a username.

@@ -19,3 +19,6 @@ android/.kotlin/
 *.jks
 *.keystore
 android/keystore.properties
+deploy/autodeploy.log
+deploy/.autodeploy.lock
+deploy/.autodeploy.failed
