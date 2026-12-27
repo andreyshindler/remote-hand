@@ -134,3 +134,118 @@ def test_listeners_broadcast(bot):
     n = len(bot.sent)
     run(bot.on_run_started(Run(id="r2", flow="quick", device="tablet", source="telegram"), None))
     assert len(bot.sent) == n
+
+
+# -- voice / text triggers -------------------------------------------------------
+
+
+class Status:
+    def __init__(self):
+        self.edits = []
+
+    async def edit_text(self, text, reply_markup=None, **kw):
+        self.edits.append((text, reply_markup))
+
+
+class VoiceMsg(Msg):
+    def __init__(self, duration=3):
+        super().__init__()
+        self.markups = []
+        self.status = Status()
+
+        async def get_file():
+            async def download_as_bytearray():
+                return bytearray(b"OGG")
+            return SimpleNamespace(download_as_bytearray=download_as_bytearray)
+
+        self.voice = SimpleNamespace(duration=duration, get_file=get_file)
+        self.audio = None
+        self.text = None
+
+    async def reply_text(self, text, reply_markup=None, **kw):
+        self.texts.append(text)
+        self.markups.append(reply_markup)
+        return self.status
+
+
+def _buttons(markup):
+    return [(b.text, b.callback_data) for row in markup.inline_keyboard for b in row]
+
+
+def test_voice_message_offers_matching_flow(bot, settings):
+    (settings.flows_dir / "coffee_morning.yaml").write_text(
+        "name: coffee_morning\nvoice: [קפה, ארומה]\nsteps:\n  - launch: x.y\n")
+    bot.svc.flows.reload()
+    heard = {}
+
+    async def fake_transcribe(audio, prompt=None):
+        heard.update(audio=audio, prompt=prompt)
+        return "תזמין לי קפה בבקשה"
+
+    bot.transcriber.transcribe = fake_transcribe
+    bot.transcriber._model = object()          # pretend it's loaded
+    msg = VoiceMsg()
+    run(bot.on_voice(SimpleNamespace(effective_message=msg), ctx()))
+    assert msg.texts == ["🎙 Listening…"]
+    assert heard["audio"] == b"OGG" and "קפה" in heard["prompt"]
+    text, markup = msg.status.edits[-1]
+    assert 'תזמין לי קפה בבקשה' in text and "Run coffee_morning?" in text
+    assert _buttons(markup) == [("▶️ coffee_morning", "vr:coffee_morning"), ("✖️ Cancel", "vr:")]
+
+
+def test_long_voice_message_is_refused(bot):
+    msg = VoiceMsg(duration=120)
+    run(bot.on_voice(SimpleNamespace(effective_message=msg), ctx()))
+    assert "under a minute" in msg.texts[0]
+
+
+def test_text_without_match_lists_phrases(bot):
+    msg = VoiceMsg()
+    msg.text = "מה המצב"
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert "No flow matches" in msg.texts[0] and "settings_display" in msg.texts[0]
+    assert msg.markups[0] is None
+
+
+class Query:
+    def __init__(self, data, text="Run coffee_morning?"):
+        self.data = data
+        self.message = SimpleNamespace(text=text)
+        self.answers, self.edits = [], []
+
+    async def answer(self, text=None, **kw):
+        self.answers.append(text)
+
+    async def edit_message_text(self, text, reply_markup=None, **kw):
+        self.edits.append(text)
+
+
+def test_voice_button_starts_run_or_reports_rejection(bot):
+    started = {}
+
+    async def fake_start(name, device=None, source="api", force=False):
+        started.update(name=name, source=source)
+        return SimpleNamespace(flow=name, device="tablet", id="abc123")
+
+    bot.svc.runs.start = fake_start
+    q = Query("vr:settings_display")
+    run(bot.on_voice_choice(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1)), ctx()))
+    assert started == {"name": "settings_display", "source": "voice"}
+    assert "Started settings_display" in q.edits[0]
+
+    q = Query("vr:")
+    run(bot.on_voice_choice(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1)), ctx()))
+    assert q.edits[0].endswith("✖️ Cancelled")
+
+    async def reject(*a, **kw):
+        from remotehand.runs import RunRejected
+        raise RunRejected("ran 2 min ago")
+
+    bot.svc.runs.start = reject
+    q = Query("vr:coffee_morning")
+    run(bot.on_voice_choice(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1)), ctx()))
+    assert "ran 2 min ago" in q.edits[0] and "force" in q.edits[0]
+
+    q = Query("vr:coffee_morning")
+    run(bot.on_voice_choice(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=99)), ctx()))
+    assert q.edits == []

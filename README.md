@@ -141,6 +141,18 @@ Commands:
 | `/pause`, `/resume` | Pause / resume **all** schedules (survives restarts) |
 | `/reload` | Re-read `flows/*.yaml` after editing them |
 
+**Voice and text messages.** Send a voice note (or just type) something like
+"תזמין לי קפה". The bot transcribes it on the VPS, finds the flow whose `voice:` phrase
+(or name) it contains, and replies with a **▶️ Run** button. Nothing starts until you tap
+it, and a flow's own `confirm` step still asks before paying.
+
+Transcription runs locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper),
+using `VOICE_MODEL` from `.env` (default `ivrit-ai/whisper-large-v3-turbo-ct2`, a Hebrew
+model of about 1.6 GB that needs roughly 2 GB of free RAM). It downloads into the data
+volume on the first voice message, so that first reply takes a few minutes; after that a
+short message takes a few seconds, depending on the CPU. On a small VPS set
+`VOICE_MODEL=small`; `VOICE_MODEL=off` turns voice off (typed messages still work).
+
 ## 3. Install and set up the tablet
 
 The agent needs Android 8.0+. Screenshots (`/screen`, the `screenshot` step and
@@ -226,6 +238,7 @@ name: coffee_morning
 description: Reorder my usual coffee for pickup
 device: tablet                 # optional, defaults to DEFAULT_DEVICE
 rate_limit_minutes: 10         # optional, overrides RATE_LIMIT_MINUTES; 0 = no limit
+voice: ["קפה", "ארומה"]       # optional: phrases that start it from a voice/text message
 schedule:                      # optional
   cron: "45 7 * * *"           # min hour day month weekday
   timezone: Asia/Jerusalem

@@ -4,6 +4,7 @@ name: settings_display
 description: Open Settings → Display and take a screenshot
 device: tablet
 rate_limit_minutes: 0        # harmless flow, no rate limit
+voice: ["הגדרות", "מסך תצוגה", "settings"]   # say or type one of these in Telegram
 steps:
   - launch: { package: "com.android.settings", fresh: true }
   - wait_for: { textContains: "Settings", timeout_ms: 15000 }

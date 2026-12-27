@@ -29,7 +29,7 @@ class Run(SQLModel, table=True):
     id: str = Field(primary_key=True)
     flow: str = Field(index=True)
     device: str
-    source: str = "api"  # api | telegram | schedule
+    source: str = "api"  # api | telegram | voice | schedule
     forced: bool = False
     status: str = Field(default=RunStatus.QUEUED, index=True)
     step_count: int = 0

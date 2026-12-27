@@ -37,6 +37,9 @@ def _parse_int_list(raw: str) -> set[int]:
 
 PLACEHOLDER_MARKER = "change-me"
 
+# Hebrew fine-tune of Whisper large-v3-turbo, converted for faster-whisper (~1.6 GB, int8 on CPU).
+DEFAULT_VOICE_MODEL = "ivrit-ai/whisper-large-v3-turbo-ct2"
+
 
 def is_placeholder(token: str) -> bool:
     """True for the example values from .env.example, which must never be accepted."""
@@ -57,6 +60,9 @@ class Settings:
     max_run_seconds: int = 900
     ping_interval_seconds: int = 30
     request_timeout_seconds: int = 30
+    voice_model: str = DEFAULT_VOICE_MODEL
+    voice_language: str = "he"
+    voice_threads: int = 0
 
     @property
     def db_path(self) -> Path:
@@ -82,6 +88,9 @@ class Settings:
             max_run_seconds=int(env.get("MAX_RUN_SECONDS", "900")),
             ping_interval_seconds=int(env.get("PING_INTERVAL_SECONDS", "30")),
             request_timeout_seconds=int(env.get("REQUEST_TIMEOUT_SECONDS", "30")),
+            voice_model=env.get("VOICE_MODEL", DEFAULT_VOICE_MODEL).strip(),
+            voice_language=env.get("VOICE_LANGUAGE", "he").strip(),
+            voice_threads=int(env.get("VOICE_THREADS", "0") or 0),
         )
         return s
 

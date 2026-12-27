@@ -12,13 +12,16 @@ from zoneinfo import ZoneInfo
 
 from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
+from telegram.ext import (
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
+)
 
 from .db import Run, StepRecord
 from .devices import DeviceError, DeviceOffline
 from .flows import Flow
 from .runs import RunRejected, as_utc
 from .uitree import count_nodes, render_outline
+from .voice import Transcriber, VoiceDisabled, flow_phrases, match_flows, prompt_for
 
 if TYPE_CHECKING:
     from .app import Services
@@ -50,7 +53,13 @@ HELP = """RemoteHand bot
 /abort [device] – abort the running flow
 /status – devices, running flow, schedules, recent runs
 /pause, /resume – pause or resume all schedules
-/reload – reload flow files after editing them"""
+/reload – reload flow files after editing them
+
+🎙 Send a voice message (or plain text) such as "תזמין לי קפה": the bot picks the
+flow whose `voice:` phrase it hears and asks before running it."""
+
+# Telegram allows 64 bytes of callback data; flow names are short identifiers.
+VOICE_CB = "vr"
 
 
 def _clip(text: str, limit: int) -> str:
@@ -112,6 +121,10 @@ class TelegramBot:
         for name, fn in handlers.items():
             self.app.add_handler(CommandHandler(name, fn, filters=only_allowed))
         self.app.add_handler(CallbackQueryHandler(self.on_callback, pattern=r"^cf:"))
+        self.app.add_handler(CallbackQueryHandler(self.on_voice_choice, pattern=rf"^{VOICE_CB}:"))
+        self.app.add_handler(MessageHandler((filters.VOICE | filters.AUDIO) & only_allowed, self.on_voice))
+        self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & only_allowed, self.on_text))
+        self.transcriber = Transcriber(s.voice_model, s.voice_language, s.data_dir, s.voice_threads)
         self.app.add_error_handler(self.on_error)
 
         svc.runs.listeners.started.append(self.on_run_started)
@@ -323,6 +336,94 @@ class TelegramBot:
                              f" · {r.source} · {r.id}")
         await update.effective_message.reply_text(_clip("\n".join(lines), MESSAGE_LIMIT))
 
+    # -- voice and text triggers ----------------------------------------------------
+
+    async def on_voice(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.effective_message
+        media = msg.voice or msg.audio
+        if not self.transcriber.enabled:
+            await msg.reply_text("🎙 Voice messages are turned off (VOICE_MODEL=off in .env).")
+            return
+        if media.duration and media.duration > 60:
+            await msg.reply_text("🎙 Please keep voice messages under a minute.")
+            return
+        note = "🎙 Listening…"
+        if not self.transcriber.loaded:
+            note += ("\n(first voice message since the server started: loading the speech model, "
+                     "which can take a minute, or several minutes the very first time while it downloads)")
+        status = await msg.reply_text(note)
+        file = await media.get_file()
+        audio = bytes(await file.download_as_bytearray())
+        try:
+            text = await self.transcriber.transcribe(audio, prompt_for(self.svc.flows.flows.values()))
+        except VoiceDisabled as e:
+            await status.edit_text(f"🎙 {e}")
+            return
+        except Exception as e:  # noqa: BLE001 - model download/decode problems go back to the user
+            log.exception("Transcription failed")
+            await status.edit_text(f"⚠️ Could not transcribe the message: {e}")
+            return
+        if not text:
+            await status.edit_text("🎙 I couldn't hear any words in that message.")
+            return
+        await self.offer_flows(msg, text, heard=True, edit=status)
+
+    async def on_text(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        msg = update.effective_message
+        await self.offer_flows(msg, msg.text or "", heard=False)
+
+    async def offer_flows(self, msg, text: str, heard: bool, edit=None) -> None:
+        """Reply with the flow(s) matching *text* as Run buttons; nothing starts without a tap."""
+        flows = self.svc.flows.flows
+        matches = match_flows(text, flows.values())
+        quote = f"🎙 \"{text}\"\n" if heard else ""
+        if not matches:
+            known = []
+            for name in sorted(flows):
+                phrases = ", ".join(flow_phrases(flows[name])[:4])
+                known.append(f"• {name}: {phrases}")
+            reply = (quote + "🤔 No flow matches that. Say or type one of these phrases:\n"
+                     + ("\n".join(known) or "(no flows loaded)"))
+            markup = None
+        else:
+            if len(matches) == 1:
+                f = matches[0].flow
+                reply = quote + f"Run {f.name}?" + (f"\n{f.description}" if f.description else "")
+            else:
+                reply = quote + "Which flow?"
+            buttons = [InlineKeyboardButton(f"▶️ {m.flow.name}", callback_data=f"{VOICE_CB}:{m.flow.name}")
+                       for m in matches]
+            markup = InlineKeyboardMarkup([buttons, [
+                InlineKeyboardButton("✖️ Cancel", callback_data=f"{VOICE_CB}:")]])
+        reply = _clip(reply, MESSAGE_LIMIT)
+        if edit is not None:
+            await edit.edit_text(reply, reply_markup=markup)
+        else:
+            await msg.reply_text(reply, reply_markup=markup)
+
+    async def on_voice_choice(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        user = update.effective_user
+        if user is None or user.id not in self.allowed:
+            await q.answer("Not allowed", show_alert=True)
+            return
+        name = (q.data or "").split(":", 1)[1]
+        original = (q.message.text or "") if q.message else ""
+        if not name:
+            await q.answer("Cancelled")
+            await q.edit_message_text(original + "\n✖️ Cancelled", reply_markup=None)
+            return
+        try:
+            run = await self.svc.runs.start(name, source="voice")
+        except RunRejected as e:
+            await q.answer()
+            await q.edit_message_text(original + f"\n🚫 {e}\n(/run {name} force skips the rate limit)",
+                                      reply_markup=None)
+            return
+        await q.answer("Started")
+        await q.edit_message_text(original + f"\n▶️ Started {run.flow} on {run.device} (run {run.id})",
+                                  reply_markup=None)
+
     # -- confirm buttons ---------------------------------------------------------
 
     async def on_callback(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -357,8 +458,8 @@ class TelegramBot:
     # -- run listeners -------------------------------------------------------------
 
     async def on_run_started(self, run: Run, flow: Flow) -> None:
-        if run.source == "telegram":
-            return  # the command already replied
+        if run.source in ("telegram", "voice"):
+            return  # the command or button already replied
         icon = "⏰" if run.source == "schedule" else "▶️"
         await self.broadcast(f"{icon} Starting {run.flow} on {run.device} (run {run.id}, via {run.source})")
 

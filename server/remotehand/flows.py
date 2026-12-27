@@ -423,6 +423,7 @@ class Flow(BaseModel):
     device: str | None = None
     schedule: Schedule | None = None
     rate_limit_minutes: float | None = Field(None, ge=0)
+    voice: list[str] = Field(default_factory=list)
     steps: list[Step]
     source: str = ""
 
@@ -442,7 +443,17 @@ class _FlowHeader(BaseModel):
     device: str | None = None
     schedule: Schedule | None = None
     rate_limit_minutes: float | None = Field(None, ge=0)
+    voice: list[str] = Field(default_factory=list,
+                             description="Phrases that start this flow from a Telegram voice or text message")
     steps: list[Any] = Field(min_length=1)
+
+    @field_validator("voice")
+    @classmethod
+    def _voice(cls, v: list[str]) -> list[str]:
+        out = [p.strip() for p in v]
+        if any(not p for p in out):
+            raise ValueError("phrases must not be empty")
+        return out
 
     @field_validator("name")
     @classmethod
@@ -479,6 +490,7 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
         device=header.device,
         schedule=header.schedule,
         rate_limit_minutes=header.rate_limit_minutes,
+        voice=header.voice,
         steps=[parse_step(s) for s in header.steps],
         source=source,
     )

@@ -3,7 +3,8 @@ FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     FLOWS_DIR=/app/flows \
-    DATA_DIR=/app/data
+    DATA_DIR=/app/data \
+    HF_HOME=/app/data/hf
 
 WORKDIR /app
 COPY requirements.txt .

@@ -5,3 +5,5 @@ python-telegram-bot==22.8
 PyYAML==6.0.5
 pydantic==2.14.4
 sqlmodel==0.0.51
+faster-whisper==1.2.1
+av==18.1.1  # faster-whisper 1.2.1 breaks with av 19 (metadata_errors argument removed)
