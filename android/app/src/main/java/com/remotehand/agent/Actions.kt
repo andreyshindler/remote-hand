@@ -159,19 +159,64 @@ class Actions(private val hand: HandService) {
     }
 
     private suspend fun scroll(direction: String, until: Selector?, container: Selector?, maxSwipes: Int): StepOutcome {
-        if (until != null) {
-            for (i in 0..maxSwipes) {
-                if (UiFinder.find(hand.roots(), until) != null) return StepOutcome.OK
-                if (i == maxSwipes) break
-                hint = "scrolling $direction: $until not found yet (${i + 1}/$maxSwipes)"
-                scrollOnce(direction, container)
-                delay(450)
-            }
-            return StepOutcome.fail("$until not found after $maxSwipes scrolls $direction")
-        }
+        if (until != null) return scrollUntil(direction, until, container, maxSwipes)
         return if (scrollOnce(direction, container)) {
             delay(450); StepOutcome.OK
         } else StepOutcome.fail("could not scroll $direction")
+    }
+
+    /**
+     * Scroll until [until] is on screen. Without an explicit [container], every visible
+     * scrollable is tried (largest first) — tablets often show two panes side by side, and the
+     * list we need is not always the biggest one. Each list is scrolled in [direction] until
+     * its end, then back the other way, because apps like Settings reopen where you left them.
+     */
+    private suspend fun scrollUntil(direction: String, until: Selector, container: Selector?, maxSwipes: Int): StepOutcome {
+        fun found() = UiFinder.find(hand.roots(), until) != null
+        if (found()) return StepOutcome.OK
+        val lists = if (container != null) listOfNotNull(UiFinder.findScrollable(hand.roots(), container))
+        else UiFinder.findScrollables(hand.roots())
+        if (lists.isEmpty()) {
+            // Nothing exposes scroll actions: fall back to swipe gestures across the screen.
+            for (i in 1..maxSwipes) {
+                hint = "swiping $direction: $until not found yet ($i/$maxSwipes)"
+                scrollOnce(direction, container)
+                delay(450)
+                if (found()) return StepOutcome.OK
+            }
+            return StepOutcome.fail("$until not found after $maxSwipes swipes $direction")
+        }
+        for ((li, list) in lists.withIndex()) {
+            for (dir in listOf(direction, opposite(direction))) {
+                for (i in 1..maxSwipes) {
+                    hint = "list ${li + 1}/${lists.size}, scrolling $dir: $until not found yet ($i/$maxSwipes)"
+                    if (!scrollNode(list, dir)) break   // reached the end of this list
+                    delay(450)
+                    if (found()) return StepOutcome.OK
+                }
+            }
+        }
+        return StepOutcome.fail("$until not found after scrolling ${lists.size} list(s) both ways")
+    }
+
+    private fun opposite(d: String) = when (d) {
+        "down" -> "up"; "up" -> "down"; "left" -> "right"; else -> "left"
+    }
+
+    /** One scroll step on [node] via accessibility actions; false when it can't scroll that way. */
+    private fun scrollNode(node: AccessibilityNodeInfo, direction: String): Boolean {
+        node.refresh()
+        val specific = when (direction) {
+            "down" -> AccessibilityAction.ACTION_SCROLL_DOWN
+            "up" -> AccessibilityAction.ACTION_SCROLL_UP
+            "left" -> AccessibilityAction.ACTION_SCROLL_LEFT
+            else -> AccessibilityAction.ACTION_SCROLL_RIGHT
+        }
+        if (node.actionList.any { it.id == specific.id }) return node.performAction(specific.id)
+        val generic = if (direction == "down" || direction == "right")
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+        if (node.actionList.any { it.id == generic }) return node.performAction(generic)
+        return false
     }
 
     private suspend fun scrollOnce(direction: String, container: Selector?): Boolean {

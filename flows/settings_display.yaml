@@ -7,8 +7,9 @@ rate_limit_minutes: 0        # harmless flow, no rate limit
 steps:
   - launch: { package: "com.android.settings", fresh: true }
   - wait_for: { textContains: "Settings", timeout_ms: 15000 }
-  # "Display" may be below the fold on some tablets: scroll until it shows up.
-  - scroll: { direction: down, until: { text: "Display" }, max_swipes: 8, optional: true }
+  # "Display" may be off screen (Settings reopens where you left it, and tablets show
+  # two panes): the agent scrolls every list down and then back up until it appears.
+  - scroll: { direction: down, until: { text: "Display" }, max_swipes: 10, timeout_ms: 60000, optional: true }
   - click: { text: "Display" }
   - wait_for: { textContains: "Brightness", timeout_ms: 10000, optional: true }
   - screenshot: {}

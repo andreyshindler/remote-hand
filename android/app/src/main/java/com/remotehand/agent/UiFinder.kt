@@ -104,6 +104,21 @@ object UiFinder {
         return best
     }
 
+    /** Every visible scrollable node, largest first. */
+    fun findScrollables(roots: List<AccessibilityNodeInfo>): List<AccessibilityNodeInfo> {
+        val out = mutableListOf<Pair<AccessibilityNodeInfo, Int>>()
+        fun walk(n: AccessibilityNodeInfo?, depth: Int) {
+            if (n == null || depth > 80 || !n.isVisibleToUser) return
+            if (n.isScrollable) {
+                val r = n.bounds()
+                if (!r.isEmpty) out += n to r.width() * r.height()
+            }
+            for (i in 0 until n.childCount) walk(n.getChild(i), depth + 1)
+        }
+        roots.forEach { walk(it, 0) }
+        return out.sortedByDescending { it.second }.map { it.first }
+    }
+
     // -- dump -------------------------------------------------------------------
 
     fun dumpWindows(
