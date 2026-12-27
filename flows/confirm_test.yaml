@@ -1,0 +1,17 @@
+# Test for the confirm step: nothing is bought or changed.
+# Opens Settings, then waits for Approve/Cancel in Telegram.
+#   Approve -> taps "Display" and sends a screenshot (run succeeds)
+#   Cancel  -> the run stops there (reported as failed: "cancelled")
+# Run it with:  /run confirm_test
+name: confirm_test
+description: Test the Approve/Cancel buttons (opens Settings, asks, then Display)
+device: tablet
+rate_limit_minutes: 0
+steps:
+  - launch: { package: "com.android.settings", fresh: true }
+  - wait_for: { textContains: "Settings", timeout_ms: 15000 }
+  - confirm: { message: "Test: continue to Display?", timeout_ms: 120000 }
+  - scroll: { direction: down, until: { text: "Display" }, max_swipes: 10, timeout_ms: 60000, optional: true }
+  - click: { text: "Display" }
+  - wait_for: { textContains: "Brightness", timeout_ms: 10000, optional: true }
+  - screenshot: {}
