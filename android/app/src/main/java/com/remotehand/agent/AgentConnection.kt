@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.selects.select
 import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
@@ -89,9 +90,13 @@ class AgentConnection(
         _state.value = LinkState(LinkStatus.DISCONNECTED, "stopped", attempt = attempt)
     }
 
-    /** Drop the current socket (if any) and connect again right away, e.g. after settings change. */
+    /**
+     * Drop the current socket (if any) and connect again right away, e.g. after a settings
+     * change. cancel() rather than close(): close() does nothing for an attempt whose HTTP
+     * upgrade is still waiting for an answer, and that is exactly the attempt to abandon.
+     */
     fun reconnectNow() {
-        socket?.close(1000, "reconnecting")
+        socket?.cancel()
         wake.trySend(Unit)
     }
 
@@ -126,6 +131,7 @@ class AgentConnection(
 
     private sealed interface Event {
         data object Opened : Event
+        data object Welcome : Event
         data class Closed(val code: Int, val reason: String) : Event
         data class Failed(val error: String) : Event
     }
@@ -196,6 +202,7 @@ class AgentConnection(
                     Log.i(TAG, "connected and authenticated")
                     flushOutbox(webSocket)
                     onAuthenticated()
+                    events.trySend(Event.Welcome)
                     return
                 }
                 try {
@@ -221,10 +228,19 @@ class AgentConnection(
         }
         val ws = client.newWebSocket(request, listener)
         socket = ws
+        // The upgrade request and the hello/welcome exchange have no timeout of their own
+        // (readTimeout is 0 for the long-lived socket, pings only start once it is open), so
+        // an answer that never comes would leave us "Connecting…" forever. Give it a deadline.
+        val deadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
         try {
             while (true) {
-                when (val e = events.receive()) {
-                    is Event.Opened -> continue
+                val e = if (authenticated) events.receive() else {
+                    val left = deadline - System.currentTimeMillis()
+                    (if (left > 0) withTimeoutOrNull(left) { events.receive() } else null)
+                        ?: return Event.Failed("no answer from the server within ${HANDSHAKE_TIMEOUT_MS / 1000} s")
+                }
+                when (e) {
+                    is Event.Opened, is Event.Welcome -> continue
                     else -> return e
                 }
             }
@@ -266,6 +282,7 @@ class AgentConnection(
         private const val TAG = "RH.Connection"
         const val MIN_BACKOFF_MS = 1_000L
         const val MAX_BACKOFF_MS = 60_000L
+        const val HANDSHAKE_TIMEOUT_MS = 30_000L
         private const val MAX_OUTBOX = 200
 
         fun appVersion(context: Context): String = try {
