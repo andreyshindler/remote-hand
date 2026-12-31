@@ -13,6 +13,8 @@ steps:
   - click: { resourceId: tvCancelOrder, text: "ביטול הזמנה", timeout_ms: 3000, retries: 0, optional: true }
   - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה", timeout_ms: 3000, retries: 0, optional: true }
   - click: { text: "הבנתי", timeout_ms: 5000, retries: 0, optional: true }
+  # A "מצאנו סניף קרוב יותר אליך" popup left by an earlier run: close it (X)
+  - click: { resourceId: ivClose, contentDesc: "סגירת חלון", timeout_ms: 3000, retries: 0, optional: true }
   - sleep: 3000
   - wait_for: { contentDesc: "עמוד הבית", timeout_ms: 120000, retries: 0 }
   - click: { contentDesc: "עמוד הבית" }

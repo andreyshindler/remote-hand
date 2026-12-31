@@ -46,6 +46,8 @@ steps:
   - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה", timeout_ms: 3000, retries: 0, optional: true }
   #  b) a dialog such as "ההזמנה בוטלה" hides the bottom navigation from the agent
   - click: { text: "הבנתי", timeout_ms: 5000, retries: 0, optional: true }
+  # A "מצאנו סניף קרוב יותר אליך" popup left by an earlier run: close it (X)
+  - click: { resourceId: ivClose, contentDesc: "סגירת חלון", timeout_ms: 3000, retries: 0, optional: true }
   # After "הבנתי" the app moves to its home screen a moment later; a tap before
   # that is lost (run 8e7ca9b8 on 2026-12-31 ended on the home screen).
   - sleep: 3000
