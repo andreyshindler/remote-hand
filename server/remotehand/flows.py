@@ -424,6 +424,7 @@ class Flow(BaseModel):
     schedule: Schedule | None = None
     rate_limit_minutes: float | None = Field(None, ge=0)
     voice: list[str] = Field(default_factory=list)
+    on_cancel: str | None = None
     steps: list[Step]
     source: str = ""
 
@@ -445,6 +446,9 @@ class _FlowHeader(BaseModel):
     rate_limit_minutes: float | None = Field(None, ge=0)
     voice: list[str] = Field(default_factory=list,
                              description="Phrases that start this flow from a Telegram voice or text message")
+    on_cancel: str | None = Field(
+        None, description="Flow to run right after this one stops at its confirm step "
+                          "(Cancel pressed, or no answer in time), e.g. to cancel a pending order")
     steps: list[Any] = Field(min_length=1)
 
     @field_validator("voice")
@@ -455,7 +459,7 @@ class _FlowHeader(BaseModel):
             raise ValueError("phrases must not be empty")
         return out
 
-    @field_validator("name")
+    @field_validator("name", "on_cancel")
     @classmethod
     def _name(cls, v: str | None) -> str | None:
         if v is not None and not _NAME_RE.match(v):
@@ -484,6 +488,12 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
     name = header.name or default_name
     if not name:
         raise FlowError(source, ["name: required"])
+    steps = [parse_step(s) for s in header.steps]
+    if header.on_cancel is not None:
+        if header.on_cancel == name:
+            raise FlowError(source, ["on_cancel: must name a different flow"])
+        if not any(s.action == "confirm" for s in steps):
+            raise FlowError(source, ["on_cancel: the flow has no confirm step, so it never applies"])
     return Flow(
         name=name,
         description=header.description,
@@ -491,7 +501,8 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
         schedule=header.schedule,
         rate_limit_minutes=header.rate_limit_minutes,
         voice=header.voice,
-        steps=[parse_step(s) for s in header.steps],
+        on_cancel=header.on_cancel,
+        steps=steps,
         source=source,
     )
 
@@ -545,6 +556,11 @@ class FlowStore:
                     )
                     continue
                 flows[flow.name] = flow
+            for name, flow in list(flows.items()):
+                if flow.on_cancel is not None and flow.on_cancel not in flows:
+                    # A flow that pays must not run without the cleanup it relies on.
+                    errors[flow.source] = f"on_cancel: there is no flow named {flow.on_cancel!r}"
+                    del flows[name]
         self.flows, self.errors = flows, errors
         log.info("Loaded %d flow(s), %d error(s)", len(flows), len(errors))
         return self

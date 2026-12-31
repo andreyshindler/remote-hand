@@ -99,6 +99,7 @@ def flow_to_dict(svc: Services, name: str) -> dict[str, Any]:
         "device": svc.runs.resolve_device(f, None),
         "steps": len(f.steps),
         "has_confirm": f.has_confirm,
+        "on_cancel": f.on_cancel,
         "source": f.source,
         "schedule": None,
     }

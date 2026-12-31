@@ -54,6 +54,10 @@ StartedCb = Callable[[Run, Flow], Awaitable[None]]
 FinishedCb = Callable[[Run, list[StepRecord], bytes | None], Awaitable[None]]
 ConfirmCb = Callable[[Run, str, bytes | None], Awaitable[None]]
 ConfirmResolvedCb = Callable[[Run, bool, str], Awaitable[None]]
+FollowupFailedCb = Callable[[Run, str, str], Awaitable[None]]
+
+ON_CANCEL_SOURCE = "on_cancel"
+ON_CANCEL_DELAY_S = 1.5
 
 
 @dataclass
@@ -62,6 +66,8 @@ class RunListeners:
     finished: list[FinishedCb] = field(default_factory=list)
     confirm: list[ConfirmCb] = field(default_factory=list)
     confirm_resolved: list[ConfirmResolvedCb] = field(default_factory=list)
+    # (cancelled run, on_cancel flow name, why it could not start)
+    followup_failed: list[FollowupFailedCb] = field(default_factory=list)
 
 
 def decode_b64_image(b64: str) -> bytes | None:
@@ -353,7 +359,31 @@ class RunManager:
             image = p.read_bytes() if p else None
         for cb in self.listeners.finished:
             self._emit(cb(run, steps, image))
+        if self._stopped_at_confirm(active.flow, run):
+            self._emit(self._run_on_cancel(run, active.flow.on_cancel, active.device))
         return run
+
+    @staticmethod
+    def _stopped_at_confirm(flow: Flow, run: Run) -> bool:
+        """True if *run* ended at its confirm step and *flow* names an ``on_cancel`` flow."""
+        idx = run.failed_index
+        return (
+            flow.on_cancel is not None
+            and run.status != RunStatus.SUCCESS
+            and run.source != ON_CANCEL_SOURCE      # never chain clean-ups
+            and idx is not None
+            and 0 <= idx < len(flow.steps)
+            and flow.steps[idx].action == "confirm"
+        )
+
+    async def _run_on_cancel(self, run: Run, flow_name: str, device: str) -> None:
+        await asyncio.sleep(ON_CANCEL_DELAY_S)  # let the agent settle after its flow_result
+        try:
+            await self.start(flow_name, device=device, source=ON_CANCEL_SOURCE, force=True)
+        except RunRejected as e:
+            log.warning("on_cancel flow %s after run %s did not start: %s", flow_name, run.id, e)
+            for cb in self.listeners.followup_failed:
+                self._emit(cb(run, flow_name, str(e)))
 
     # -- control -------------------------------------------------------------
 

@@ -9,11 +9,14 @@
 #  - Choosing the payment method charges nothing. The charge happens only on
 #    "אישור הזמנה", and that tap comes only after Approve in Telegram.
 #  - On Cancel the order stays on the "אישור הזמנה" screen, unpaid.
-#    /run aroma_cancel cancels it in the app.
+#    on_cancel runs aroma_cancel, which cancels it in the app.
 name: aroma_cappuccino
 description: קפוצ'ינו מארומה קרית גת (לקחת, ארומה קרדיט, ₪14)
 device: tablet
 voice: ["קפוצ'ינו", "קפוצינו", "קפה", "ארומה", "cappuccino"]
+# Cancel in Telegram (or no answer in time) leaves an unpaid order on the
+# "אישור הזמנה" screen; this cancels it in the app right away.
+on_cancel: aroma_cancel
 schedule:
   cron: "50 7 * * *"
   timezone: Asia/Jerusalem

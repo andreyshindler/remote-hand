@@ -44,6 +44,25 @@ steps:
   - click: { text: "Pay" }
 """
     )
+    (d / "undoable.yaml").write_text(
+        """
+name: undoable
+rate_limit_minutes: 0
+on_cancel: undo
+steps:
+  - launch: com.example.coffee
+  - confirm: { message: "Pay now?" }
+  - click: { text: "Pay" }
+"""
+    )
+    (d / "undo.yaml").write_text(
+        """
+name: undo
+rate_limit_minutes: 60
+steps:
+  - click: { text: "Cancel order" }
+"""
+    )
     return d
 
 

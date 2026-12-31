@@ -19,7 +19,7 @@ from telegram.ext import (
 from .db import Run, StepRecord
 from .devices import DeviceError, DeviceOffline
 from .flows import Flow
-from .runs import RunRejected, as_utc
+from .runs import ON_CANCEL_SOURCE, RunRejected, as_utc
 from .uitree import count_nodes, render_outline
 from .voice import Transcriber, VoiceDisabled, flow_phrases, match_flows, prompt_for
 
@@ -131,6 +131,7 @@ class TelegramBot:
         svc.runs.listeners.finished.append(self.on_run_finished)
         svc.runs.listeners.confirm.append(self.on_confirm_request)
         svc.runs.listeners.confirm_resolved.append(self.on_confirm_resolved)
+        svc.runs.listeners.followup_failed.append(self.on_followup_failed)
         svc.scheduler.notify.append(self.broadcast)
 
     # -- lifecycle -------------------------------------------------------------
@@ -205,6 +206,8 @@ class TelegramBot:
                     line += "\n   ⏰ schedule disabled"
             if f.has_confirm:
                 line += "\n   🟡 asks for confirmation"
+            if f.on_cancel:
+                line += f"\n   ↩️ on cancel runs {f.on_cancel}"
             lines.append(line)
         if not lines:
             lines.append(f"No flows in {store.directory}.")
@@ -460,6 +463,10 @@ class TelegramBot:
     async def on_run_started(self, run: Run, flow: Flow) -> None:
         if run.source in ("telegram", "voice"):
             return  # the command or button already replied
+        if run.source == ON_CANCEL_SOURCE:
+            await self.broadcast(f"↩️ Running {run.flow} to undo the cancelled run on "
+                                 f"{run.device} (run {run.id})")
+            return
         icon = "⏰" if run.source == "schedule" else "▶️"
         await self.broadcast(f"{icon} Starting {run.flow} on {run.device} (run {run.id}, via {run.source})")
 
@@ -481,6 +488,10 @@ class TelegramBot:
             await self._close_confirm(run.id, "⌛ confirmation closed: the run ended")
         text = format_run_result(run, steps, self.svc.flows.get(run.flow))
         await self.broadcast(text, photo=image)
+
+    async def on_followup_failed(self, run: Run, flow_name: str, reason: str) -> None:
+        await self.broadcast(f"⚠️ Could not start {flow_name} after run {run.id} stopped: "
+                             f"{reason}\nRun /run {flow_name} or fix it by hand.")
 
     async def on_error(self, update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.error("Telegram handler error: %s", ctx.error, exc_info=ctx.error)

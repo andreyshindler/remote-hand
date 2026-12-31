@@ -423,3 +423,80 @@ def test_placeholder_tokens_are_refused(settings):
             sock.receive_json()
         assert ei.value.code == P.CLOSE_AUTH_FAILED
         ws.__exit__(None, None, None)
+
+
+# -- on_cancel -------------------------------------------------------------------------
+
+
+def _start_undoable(client, sock):
+    run_id = client.post("/flows/undoable/run", headers=AUTH).json()["run_id"]
+    assert sock.receive_json()["flow"]["name"] == "undoable"
+    return run_id
+
+
+def test_cancel_at_confirm_runs_on_cancel_flow(client, app):
+    ws, sock = connect(client)
+    sock.receive_json()
+    # undo ran recently: its rate limit must not stop the clean-up
+    client.post("/flows/undo/run", headers=AUTH)
+    undo0 = sock.receive_json()["run_id"]
+    sock.send_json({"type": "flow_result", "run_id": undo0, "ok": True})
+    wait_until(lambda: run_status(client, undo0)["status"] == RunStatus.SUCCESS)
+
+    run_id = _start_undoable(client, sock)
+    sock.send_json({"type": "flow_result", "run_id": run_id, "ok": False, "aborted": True,
+                    "failed_index": 1, "error": "confirmation declined"})
+    msg = sock.receive_json()
+    assert msg["type"] == "run_flow" and msg["flow"]["name"] == "undo"
+    undo = run_status(client, msg["run_id"])
+    assert undo["source"] == "on_cancel" and undo["forced"] is True
+    assert run_status(client, run_id)["status"] == RunStatus.ABORTED
+
+    # the clean-up stopping somewhere never starts another clean-up
+    sock.send_json({"type": "flow_result", "run_id": msg["run_id"], "ok": False,
+                    "failed_index": 0, "error": "element not found"})
+    wait_until(lambda: run_status(client, msg["run_id"])["status"] == RunStatus.FAILED)
+    ws.__exit__(None, None, None)
+
+
+def test_confirm_timeout_also_runs_on_cancel_flow(client):
+    ws, sock = connect(client)
+    sock.receive_json()
+    run_id = _start_undoable(client, sock)
+    sock.send_json({"type": "flow_result", "run_id": run_id, "ok": False, "aborted": True,
+                    "failed_index": 1, "error": "confirmation timed out after 120 s"})
+    assert sock.receive_json()["flow"]["name"] == "undo"
+    ws.__exit__(None, None, None)
+
+
+@pytest.mark.parametrize("result", [
+    {"ok": True},
+    {"ok": False, "failed_index": 0, "error": "element not found"},   # before the confirm
+    {"ok": False, "failed_index": 2, "error": "element not found"},   # after Approve
+])
+def test_on_cancel_only_after_stopping_at_confirm(client, app, result):
+    ws, sock = connect(client)
+    sock.receive_json()
+    run_id = _start_undoable(client, sock)
+    sock.send_json({"type": "flow_result", "run_id": run_id, **result})
+    wait_until(lambda: run_status(client, run_id)["status"] != RunStatus.RUNNING)
+    time.sleep(2.0)  # longer than the clean-up delay
+    assert app.state.svc.runs.active_for("tablet") is None
+    ws.__exit__(None, None, None)
+
+
+def test_on_cancel_that_cannot_start_is_reported(client, app):
+    failures = []
+
+    async def on_failed(run, flow_name, reason):
+        failures.append((run.id, flow_name, reason))
+
+    app.state.svc.runs.listeners.followup_failed.append(on_failed)
+    ws, sock = connect(client)
+    sock.receive_json()
+    run_id = _start_undoable(client, sock)
+    sock.send_json({"type": "flow_result", "run_id": run_id, "ok": False, "aborted": True,
+                    "failed_index": 1, "error": "confirmation declined"})
+    ws.__exit__(None, None, None)   # the tablet goes offline before the clean-up starts
+    wait_until(lambda: failures, timeout=5)
+    assert failures[0][:2] == (run_id, "undo") and "not connected" in failures[0][2]

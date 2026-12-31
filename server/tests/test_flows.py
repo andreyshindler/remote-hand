@@ -274,3 +274,46 @@ def test_store_collects_errors(tmp_path):
 def test_store_missing_dir(tmp_path):
     store = FlowStore(tmp_path / "nope").reload()
     assert store.flows == {} and store.errors
+
+
+# -- on_cancel ------------------------------------------------------------------------
+
+PAYS = """
+name: pays
+on_cancel: undo
+steps:
+  - launch: com.example.coffee
+  - confirm: Pay now?
+  - click: { text: Pay }
+"""
+
+
+def test_on_cancel_parses():
+    assert load(PAYS).on_cancel == "undo"
+    assert load("steps: [home]").on_cancel is None
+
+
+@pytest.mark.parametrize("text, fragment", [
+    ("name: a\non_cancel: a\nsteps: [{confirm: \"ok\"}]", "different flow"),
+    ("name: a\non_cancel: b\nsteps: [home]", "no confirm step"),
+    ("name: a\non_cancel: 'b c'\nsteps: [{confirm: \"ok\"}]", "letters, digits"),
+])
+def test_bad_on_cancel(text, fragment):
+    with pytest.raises(FlowError) as e:
+        load(text)
+    assert fragment in str(e.value)
+
+
+def test_store_drops_flow_whose_on_cancel_is_missing(tmp_path):
+    (tmp_path / "pays.yaml").write_text(PAYS)
+    store = FlowStore(tmp_path).reload()
+    assert "pays" not in store.flows
+    assert "no flow named 'undo'" in store.errors["pays.yaml"]
+    (tmp_path / "undo.yaml").write_text("name: undo\nsteps: [back]\n")
+    store.reload()
+    assert set(store.flows) == {"pays", "undo"} and store.errors == {}
+
+
+def test_aroma_flow_cancels_in_the_app(repo_flows_dir):
+    store = FlowStore(repo_flows_dir).reload()
+    assert store.get("aroma_cappuccino").on_cancel == "aroma_cancel"

@@ -239,6 +239,7 @@ description: Reorder my usual coffee for pickup
 device: tablet                 # optional, defaults to DEFAULT_DEVICE
 rate_limit_minutes: 10         # optional, overrides RATE_LIMIT_MINUTES; 0 = no limit
 voice: ["קפה", "ארומה"]       # optional: phrases that start it from a voice/text message
+on_cancel: coffee_undo         # optional: flow to run when the run stops at its confirm step
 schedule:                      # optional
   cron: "45 7 * * *"           # min hour day month weekday
   timezone: Asia/Jerusalem
@@ -246,7 +247,7 @@ schedule:                      # optional
   skip_dates: [2026-12-25, 2027-08-01..2027-08-14]   # days or inclusive ranges
   enabled: true
 steps:
-  - launch: { package: "com.example.coffee", fresh: true }
+  - launch: { package: "com.example.coffee" }  # fresh: true would clear its task first
   - wait_for: { text: "Reorder", timeout_ms: 15000 }
   - click: { text: "Reorder" }
   - wait_for: { textContains: "Checkout" }
@@ -271,7 +272,7 @@ steps:
 | `back`, `home` | – | Write them as `- back` |
 | `sleep` | `ms` | `- sleep: 1500` |
 | `screenshot` | – | Attached to the run (Android 11+) |
-| `confirm` | `message`, `timeout_ms?` (120000) | Pauses and sends you the message with a screenshot and **Approve / Cancel** buttons. Cancel or timeout aborts the run |
+| `confirm` | `message`, `timeout_ms?` (120000) | Pauses and sends you the message with a screenshot and **Approve / Cancel** buttons. Cancel or timeout aborts the run, then the flow named in `on_cancel` (if any) runs at once, e.g. to cancel an order left waiting in the app |
 
 **Selectors** (at least one; all given criteria must match):
 `text` (exact, case-insensitive; falls back to the accessibility label for
