@@ -31,13 +31,22 @@ steps:
   # it by hand worked. So open it like a tap on its icon (it comes back where it
   # was, or shows the splash after a cold start) and use the bottom navigation.
   - launch: { package: "il.co.inmanage.aroma", timeout_ms: 20000 }
-  # A dialog left open from last time (e.g. "ההזמנה בוטלה" with "הבנתי") hides the
-  # bottom navigation from the agent: close it if it is there.
-  - click: { text: "הבנתי", timeout_ms: 3000, retries: 0, optional: true }
-  # After "הבנתי" the app moves to its home screen a moment later; a tap on "תפריט"
-  # before that is lost (run 8e7ca9b8 on 2026-12-31 ended on the home screen).
+  # Clean up whatever was left open last time. Each step is optional and gives up
+  # after a few seconds when its screen is not there.
+  #  a) an unpaid order still waiting on "אישור הזמנה": cancel it (nothing is charged)
+  - click: { resourceId: tvCancelOrder, text: "ביטול הזמנה", timeout_ms: 3000, retries: 0, optional: true }
+  - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה", timeout_ms: 3000, retries: 0, optional: true }
+  #  b) a dialog such as "ההזמנה בוטלה" hides the bottom navigation from the agent
+  - click: { text: "הבנתי", timeout_ms: 5000, retries: 0, optional: true }
+  # After "הבנתי" the app moves to its home screen a moment later; a tap before
+  # that is lost (run 8e7ca9b8 on 2026-12-31 ended on the home screen).
   - sleep: 3000
-  - wait_for: { contentDesc: "תפריט", timeout_ms: 120000, retries: 0 }
+  # After a cold start the loading splash can take over 40 s.
+  - wait_for: { contentDesc: "עמוד הבית", timeout_ms: 120000, retries: 0 }
+  #  c) start from the home tab, so "תפריט" opens the branch list even if the app
+  #     was left inside the menu
+  - click: { contentDesc: "עמוד הבית" }
+  - sleep: 2000
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
   - click: { text: "בחירה", timeout_ms: 20000 }
