@@ -5,7 +5,7 @@ name: coffee_morning
 description: Reorder my usual coffee for pickup
 device: tablet
 # Phrases that start this flow from a Telegram voice note or text message:
-voice: ["קפה", "ארומה", "הזמנה הרגילה", "coffee"]
+voice: ["הזמנה הרגילה", "coffee"]
 schedule:
   cron: "45 7 * * *"            # minute hour day-of-month month day-of-week
   timezone: Asia/Jerusalem

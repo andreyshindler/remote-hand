@@ -1,0 +1,14 @@
+# Cancel an Aroma order that is waiting on the "אישור הזמנה" screen (unpaid),
+# e.g. after pressing Cancel on aroma_cappuccino in Telegram.
+name: aroma_cancel
+description: ביטול הזמנת ארומה שממתינה לאישור (לא שולמה)
+device: tablet
+rate_limit_minutes: 0
+voice: ["בטל ארומה", "ביטול ארומה"]
+steps:
+  - launch: { package: "il.co.inmanage.aroma", timeout_ms: 20000 }   # not fresh: keep the open screen
+  - wait_for: { text: "אמצעי התשלום אושר", timeout_ms: 15000 }
+  - click: { resourceId: tvCancelOrder, text: "ביטול הזמנה" }
+  - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה" }
+  - sleep: 3000
+  - screenshot: {}

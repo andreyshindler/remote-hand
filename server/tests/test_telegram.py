@@ -175,6 +175,8 @@ def _buttons(markup):
 def test_voice_message_offers_matching_flow(bot, settings):
     (settings.flows_dir / "coffee_morning.yaml").write_text(
         "name: coffee_morning\nvoice: [קפה, ארומה]\nsteps:\n  - launch: x.y\n")
+    # The real Aroma flow says "קפה" too; drop it so only one flow matches here.
+    (settings.flows_dir / "aroma_cappuccino.yaml").unlink(missing_ok=True)
     bot.svc.flows.reload()
     heard = {}
 
