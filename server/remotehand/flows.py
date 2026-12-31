@@ -425,6 +425,7 @@ class Flow(BaseModel):
     rate_limit_minutes: float | None = Field(None, ge=0)
     voice: list[str] = Field(default_factory=list)
     on_cancel: str | None = None
+    voice_auto: bool = False
     steps: list[Step]
     source: str = ""
 
@@ -449,6 +450,9 @@ class _FlowHeader(BaseModel):
     on_cancel: str | None = Field(
         None, description="Flow to run right after this one stops at its confirm step "
                           "(Cancel pressed, or no answer in time), e.g. to cancel a pending order")
+    voice_auto: bool = Field(
+        False, description="Start right away when a voice/text message matches only this flow, "
+                           "without a Run button. Needs a confirm step.")
     steps: list[Any] = Field(min_length=1)
 
     @field_validator("voice")
@@ -494,6 +498,9 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
             raise FlowError(source, ["on_cancel: must name a different flow"])
         if not any(s.action == "confirm" for s in steps):
             raise FlowError(source, ["on_cancel: the flow has no confirm step, so it never applies"])
+    if header.voice_auto and not any(s.action == "confirm" for s in steps):
+        raise FlowError(source, ["voice_auto: only allowed for a flow with a confirm step, "
+                                 "so a misheard message can never finish a run on its own"])
     return Flow(
         name=name,
         description=header.description,
@@ -502,6 +509,7 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
         rate_limit_minutes=header.rate_limit_minutes,
         voice=header.voice,
         on_cancel=header.on_cancel,
+        voice_auto=header.voice_auto,
         steps=steps,
         source=source,
     )

@@ -317,3 +317,15 @@ def test_store_drops_flow_whose_on_cancel_is_missing(tmp_path):
 def test_aroma_flow_cancels_in_the_app(repo_flows_dir):
     store = FlowStore(repo_flows_dir).reload()
     assert store.get("aroma_cappuccino").on_cancel == "aroma_cancel"
+
+
+def test_voice_auto_needs_a_confirm_step():
+    assert load(PAYS.replace("on_cancel: undo", "voice_auto: true")).voice_auto is True
+    assert load("steps: [home]").voice_auto is False
+    with pytest.raises(FlowError) as e:
+        load("voice_auto: true\nsteps: [home]")
+    assert "confirm step" in str(e.value)
+
+
+def test_aroma_flow_starts_from_voice(repo_flows_dir):
+    assert FlowStore(repo_flows_dir).reload().get("aroma_cappuccino").voice_auto is True

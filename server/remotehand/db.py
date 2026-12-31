@@ -107,6 +107,12 @@ class Database:
         runs = self.recent_runs(limit=1, flow=flow)
         return runs[0] if runs else None
 
+    def last_success_of(self, flow: str) -> Run | None:
+        with self.session() as s:
+            q = (select(Run).where(Run.flow == flow, Run.status == RunStatus.SUCCESS)
+                 .order_by(Run.created_at.desc()).limit(1))
+            return s.exec(q).first()
+
     def active_runs(self) -> list[Run]:
         with self.session() as s:
             return list(s.exec(select(Run).where(Run.status.in_(RunStatus.ACTIVE))))

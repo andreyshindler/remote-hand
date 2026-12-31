@@ -100,6 +100,7 @@ def flow_to_dict(svc: Services, name: str) -> dict[str, Any]:
         "steps": len(f.steps),
         "has_confirm": f.has_confirm,
         "on_cancel": f.on_cancel,
+        "voice_auto": f.voice_auto,
         "source": f.source,
         "schedule": None,
     }

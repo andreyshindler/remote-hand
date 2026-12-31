@@ -17,6 +17,9 @@ voice: ["קפוצ'ינו", "קפוצינו", "קפה", "ארומה", "cappuccino
 # Cancel in Telegram (or no answer in time) leaves an unpaid order on the
 # "אישור הזמנה" screen; this cancels it in the app right away.
 on_cancel: aroma_cancel
+# A voice/text message that matches only this flow starts it right away (no Run
+# button); the confirm step before "אישור הזמנה" is still the only tap needed.
+voice_auto: true
 schedule:
   cron: "50 7 * * *"
   timezone: Asia/Jerusalem

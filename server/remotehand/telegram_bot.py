@@ -60,6 +60,7 @@ flow whose `voice:` phrase it hears and asks before running it."""
 
 # Telegram allows 64 bytes of callback data; flow names are short identifiers.
 VOICE_CB = "vr"
+STOP_CB = "st"   # st:<run_id> – stop a run that a voice/text message started on its own
 
 
 def _clip(text: str, limit: int) -> str:
@@ -110,6 +111,8 @@ class TelegramBot:
         self.app = Application.builder().token(s.telegram_bot_token).build()
         # run_id -> [(chat_id, message_id, has_photo)]
         self.confirm_messages: dict[str, list[tuple[int, int, bool]]] = {}
+        # run_id -> (chat_id, message_id) of the message carrying its Stop button
+        self.stop_messages: dict[str, tuple[int, int]] = {}
 
         only_allowed = filters.User(user_id=list(self.allowed))
         handlers = {
@@ -122,6 +125,7 @@ class TelegramBot:
             self.app.add_handler(CommandHandler(name, fn, filters=only_allowed))
         self.app.add_handler(CallbackQueryHandler(self.on_callback, pattern=r"^cf:"))
         self.app.add_handler(CallbackQueryHandler(self.on_voice_choice, pattern=rf"^{VOICE_CB}:"))
+        self.app.add_handler(CallbackQueryHandler(self.on_stop, pattern=rf"^{STOP_CB}:"))
         self.app.add_handler(MessageHandler((filters.VOICE | filters.AUDIO) & only_allowed, self.on_voice))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & only_allowed, self.on_text))
         self.transcriber = Transcriber(s.voice_model, s.voice_language, s.data_dir, s.voice_threads)
@@ -208,6 +212,8 @@ class TelegramBot:
                 line += "\n   🟡 asks for confirmation"
             if f.on_cancel:
                 line += f"\n   ↩️ on cancel runs {f.on_cancel}"
+            if f.voice_auto:
+                line += "\n   🎙 starts straight from a voice/text message"
             lines.append(line)
         if not lines:
             lines.append(f"No flows in {store.directory}.")
@@ -376,10 +382,18 @@ class TelegramBot:
         await self.offer_flows(msg, msg.text or "", heard=False)
 
     async def offer_flows(self, msg, text: str, heard: bool, edit=None) -> None:
-        """Reply with the flow(s) matching *text* as Run buttons; nothing starts without a tap."""
+        """Reply with the flow(s) matching *text* as Run buttons.
+
+        A single match on a ``voice_auto`` flow starts at once (such a flow always
+        has a confirm step, so nothing is bought without Approve); everything else
+        waits for a tap.
+        """
         flows = self.svc.flows.flows
         matches = match_flows(text, flows.values())
         quote = f"🎙 \"{text}\"\n" if heard else ""
+        if len(matches) == 1 and matches[0].flow.voice_auto:
+            await self._auto_start(msg, matches[0].flow, quote, edit)
+            return
         if not matches:
             known = []
             for name in sorted(flows):
@@ -403,6 +417,48 @@ class TelegramBot:
             await edit.edit_text(reply, reply_markup=markup)
         else:
             await msg.reply_text(reply, reply_markup=markup)
+
+    async def _auto_start(self, msg, flow: Flow, quote: str, edit=None) -> None:
+        async def say(text: str, markup=None):
+            text = _clip(text, MESSAGE_LIMIT)
+            if edit is not None:
+                return await edit.edit_text(text, reply_markup=markup)
+            return await msg.reply_text(text, reply_markup=markup)
+
+        try:
+            run = await self.svc.runs.start(flow.name, source="voice")
+        except RunRejected as e:
+            await say(quote + f"🚫 {flow.name}: {e}\n(/run {flow.name} force skips the rate limit)")
+            return
+        markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton("⏹ Stop", callback_data=f"{STOP_CB}:{run.id}")]])
+        sent = await say(quote + f"▶️ Running {run.flow} on {run.device} (run {run.id})\n"
+                         "You'll be asked to approve before anything is paid.", markup)
+        if run.is_final:
+            return  # already over (e.g. the device dropped): nothing to stop
+        if hasattr(sent, "chat_id") and hasattr(sent, "message_id"):
+            self.stop_messages[run.id] = (sent.chat_id, sent.message_id)
+
+    async def on_stop(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        user = update.effective_user
+        if user is None or user.id not in self.allowed:
+            await q.answer("Not allowed", show_alert=True)
+            return
+        run_id = (q.data or "").split(":", 1)[1]
+        self.stop_messages.pop(run_id, None)
+        active = next((a for a in self.svc.runs.active.values() if a.run_id == run_id), None)
+        if active is None:
+            await q.answer("That run has already ended")
+            await q.edit_message_reply_markup(reply_markup=None)
+            return
+        try:
+            result = await self.svc.runs.abort(active.device)
+        except RunRejected as e:
+            result = str(e)
+        await q.answer("Stopping")
+        original = (q.message.text or "") if q.message else ""
+        await q.edit_message_text(_clip(original + f"\n⏹ {result}", MESSAGE_LIMIT), reply_markup=None)
 
     async def on_voice_choice(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         q = update.callback_query
@@ -484,6 +540,12 @@ class TelegramBot:
         await self._close_confirm(run.id, note)
 
     async def on_run_finished(self, run: Run, steps: list[StepRecord], image: bytes | None) -> None:
+        stop = self.stop_messages.pop(run.id, None)
+        if stop is not None:
+            try:
+                await self.app.bot.edit_message_reply_markup(*stop, reply_markup=None)
+            except TelegramError as e:
+                log.debug("Could not remove Stop button: %s", e)
         if run.id in self.confirm_messages:
             await self._close_confirm(run.id, "⌛ confirmation closed: the run ended")
         text = format_run_result(run, steps, self.svc.flows.get(run.flow))

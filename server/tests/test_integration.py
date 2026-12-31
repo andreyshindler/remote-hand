@@ -500,3 +500,24 @@ def test_on_cancel_that_cannot_start_is_reported(client, app):
     ws.__exit__(None, None, None)   # the tablet goes offline before the clean-up starts
     wait_until(lambda: failures, timeout=5)
     assert failures[0][:2] == (run_id, "undo") and "not connected" in failures[0][2]
+
+
+def test_rate_limit_counts_only_successful_runs(client):
+    ws, sock = connect(client)
+    sock.receive_json()
+    first = client.post("/flows/quick/run", headers=AUTH).json()["run_id"]
+    sock.receive_json()
+    sock.send_json({"type": "flow_result", "run_id": first, "ok": False, "failed_index": 0,
+                    "error": "element not found"})
+    wait_until(lambda: run_status(client, first)["status"] == RunStatus.FAILED)
+    # a failed (or cancelled) attempt does not use up the 10 minutes
+    r = client.post("/flows/quick/run", headers=AUTH)
+    assert r.status_code == 202
+    second = r.json()["run_id"]
+    sock.receive_json()
+    sock.send_json({"type": "flow_result", "run_id": second, "ok": True})
+    wait_until(lambda: run_status(client, second)["status"] == RunStatus.SUCCESS)
+    # a success does
+    r = client.post("/flows/quick/run", headers=AUTH)
+    assert r.status_code == 409 and "succeeded" in r.json()["detail"]
+    ws.__exit__(None, None, None)

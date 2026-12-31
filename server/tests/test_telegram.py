@@ -251,3 +251,72 @@ def test_voice_button_starts_run_or_reports_rejection(bot):
     q = Query("vr:coffee_morning")
     run(bot.on_voice_choice(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=99)), ctx()))
     assert q.edits == []
+
+
+def test_voice_auto_flow_starts_without_a_button(bot):
+    started = {}
+
+    async def fake_start(name, device=None, source="api", force=False):
+        started.update(name=name, source=source, force=force)
+        return SimpleNamespace(flow=name, device="tablet", id="abc123", is_final=False)
+
+    bot.svc.runs.start = fake_start
+    msg = VoiceMsg()
+    msg.text = "תזמין לי קפוצ'ינו"
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert started == {"name": "aroma_cappuccino", "source": "voice", "force": False}
+    assert "Running aroma_cappuccino" in msg.texts[0] and "approve" in msg.texts[0]
+    assert _buttons(msg.markups[0]) == [("⏹ Stop", "st:abc123")]
+
+
+def test_voice_auto_flow_reports_rejection(bot):
+    async def reject(*a, **kw):
+        from remotehand.runs import RunRejected
+        raise RunRejected("aroma_cappuccino already succeeded 3 min ago")
+
+    bot.svc.runs.start = reject
+    msg = VoiceMsg()
+    msg.text = "קפוצינו"
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert "already succeeded" in msg.texts[0] and "force" in msg.texts[0]
+    assert msg.markups[0] is None
+
+
+def test_flows_without_voice_auto_still_ask(bot):
+    msg = VoiceMsg()
+    msg.text = "הגדרות"
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert msg.texts[0].startswith("Run settings_display?")
+
+
+class StopQuery(Query):
+    def __init__(self, data):
+        super().__init__(data, text="▶️ Running aroma_cappuccino")
+        self.markup_cleared = False
+
+    async def edit_message_reply_markup(self, reply_markup=None, **kw):
+        self.markup_cleared = True
+
+
+def test_stop_button_aborts_the_run(bot):
+    aborted = []
+
+    async def fake_abort(device):
+        aborted.append(device)
+        return "abort sent for run abc123 (aroma_cappuccino)"
+
+    bot.svc.runs.abort = fake_abort
+    bot.svc.runs.active["tablet"] = SimpleNamespace(run_id="abc123", device="tablet")
+    who = SimpleNamespace(id=1)
+    q = StopQuery("st:abc123")
+    run(bot.on_stop(SimpleNamespace(callback_query=q, effective_user=who), ctx()))
+    assert aborted == ["tablet"] and "⏹ abort sent" in q.edits[0]
+
+    bot.svc.runs.active.clear()
+    q = StopQuery("st:abc123")
+    run(bot.on_stop(SimpleNamespace(callback_query=q, effective_user=who), ctx()))
+    assert q.answers == ["That run has already ended"] and q.markup_cleared
+
+    q = StopQuery("st:abc123")
+    run(bot.on_stop(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=99)), ctx()))
+    assert q.edits == [] and aborted == ["tablet"]

@@ -194,13 +194,15 @@ class RunManager:
                     if flow.rate_limit_minutes is not None
                     else self.rate_limit_minutes
                 )
-                last = self.db.last_run_of(flow.name)
+                # Only runs that succeeded count: a cancelled or failed attempt can
+                # be tried again at once, a completed order blocks a repeat.
+                last = self.db.last_success_of(flow.name)
                 if last is not None and limit > 0:
                     age = utcnow() - as_utc(last.created_at)
                     if age < dt.timedelta(minutes=limit):
                         wait = dt.timedelta(minutes=limit) - age
                         raise RunRejected(
-                            f"{flow.name} already ran {int(age.total_seconds() // 60)} min ago "
+                            f"{flow.name} already succeeded {int(age.total_seconds() // 60)} min ago "
                             f"(limit: once per {limit:g} min; next allowed in "
                             f"{int(wait.total_seconds() // 60) + 1} min). Use force to override."
                         )

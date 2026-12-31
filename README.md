@@ -146,6 +146,11 @@ Commands:
 (or name) it contains, and replies with a **▶️ Run** button. Nothing starts until you tap
 it, and a flow's own `confirm` step still asks before paying.
 
+A flow with `voice_auto: true` skips the Run button: when a message matches only that
+flow, it starts at once and the reply carries a **⏹ Stop** button in case the message was
+misheard. `voice_auto` is only accepted on flows that have a `confirm` step, so the one
+tap left is the Approve before paying.
+
 Transcription runs locally with [faster-whisper](https://github.com/SYSTRAN/faster-whisper),
 using `VOICE_MODEL` from `.env` (default `ivrit-ai/whisper-large-v3-turbo-ct2`, a Hebrew
 model of about 1.6 GB that needs roughly 2 GB of free RAM). It downloads into the data
@@ -238,8 +243,11 @@ name: coffee_morning
 description: Reorder my usual coffee for pickup
 device: tablet                 # optional, defaults to DEFAULT_DEVICE
 rate_limit_minutes: 10         # optional, overrides RATE_LIMIT_MINUTES; 0 = no limit
+                               #   (only successful runs count)
 voice: ["קפה", "ארומה"]       # optional: phrases that start it from a voice/text message
 on_cancel: coffee_undo         # optional: flow to run when the run stops at its confirm step
+voice_auto: true               # optional: a matching voice/text message starts it without a
+                               #   Run button (needs a confirm step)
 schedule:                      # optional
   cron: "45 7 * * *"           # min hour day month weekday
   timezone: Asia/Jerusalem
@@ -317,8 +325,8 @@ curl -X POST -H "$H" $B/schedules/pause ; curl -X POST -H "$H" $B/schedules/resu
 ```
 
 `POST /flows/{name}/run` returns `202` with a run id, `404` for an unknown flow, or
-`409` if the device is offline, busy, or the flow ran less than
-`rate_limit_minutes` ago.
+`409` if the device is offline, busy, or the flow last *succeeded* less than
+`rate_limit_minutes` ago (failed or cancelled runs don't count).
 
 ## 6. Build the Android app
 
@@ -368,7 +376,7 @@ Configuration (`.env`):
 | `TELEGRAM_ALLOWED_USERS` | – | Comma-separated numeric user ids |
 | `DEFAULT_DEVICE` | `tablet` | Device used when a flow/command doesn't name one |
 | `TIMEZONE` | `Asia/Jerusalem` | Time zone the bot uses to show times (each schedule has its own `timezone`) |
-| `RATE_LIMIT_MINUTES` | `10` | Same flow at most once per N minutes unless forced |
+| `RATE_LIMIT_MINUTES` | `10` | Same flow at most once per N minutes after a successful run, unless forced |
 | `MAX_RUN_SECONDS` | `900` | Watchdog: fail a run the device never finishes |
 | `LOG_LEVEL` | `INFO` | |
 
