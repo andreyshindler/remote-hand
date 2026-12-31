@@ -329,3 +329,64 @@ def test_voice_auto_needs_a_confirm_step():
 
 def test_aroma_flow_starts_from_voice(repo_flows_dir):
     assert FlowStore(repo_flows_dir).reload().get("aroma_cappuccino").voice_auto is True
+
+
+# -- params ------------------------------------------------------------------------
+
+BRANCHY = """
+name: branchy
+params:
+  branch:
+    default: Home
+    choices:
+      Home: { search: "home", voice: [house] }
+      Far Away: { search: "far", voice: [far away] }
+steps:
+  - set_text: { resourceId: svSearch, value: "{branch.search}" }
+  - wait_for: { textContains: "{branch.search}" }
+  - confirm: "Order from {branch}?"
+"""
+
+
+def test_params_fill_steps():
+    f = load(BRANCHY)
+    assert f.resolve_params() == {"branch": "Home"}
+    wire = f.to_wire({"branch": "Far Away"})["steps"]
+    assert wire[0]["params"]["value"] == "far"
+    assert wire[1]["params"]["textContains"] == "far"
+    assert wire[2]["params"]["message"] == "Order from Far Away?"
+    assert f.to_wire()["steps"][2]["params"]["message"] == "Order from Home?"
+    # the stored flow keeps its placeholders
+    assert f.steps[0].params.value == "{branch.search}"
+
+
+def test_resolve_params_rejects_unknown():
+    f = load(BRANCHY)
+    with pytest.raises(ValueError, match="not a known branch"):
+        f.resolve_params({"branch": "Mars"})
+    with pytest.raises(ValueError, match="no parameter"):
+        f.resolve_params({"size": "big"})
+
+
+@pytest.mark.parametrize("text, fragment", [
+    (BRANCHY.replace("default: Home", "default: Nowhere"), "not one of the choices"),
+    (BRANCHY.replace('"{branch.search}" }\n  - wait', '"{place}" }\n  - wait'), "unknown parameter {place}"),
+    (BRANCHY.replace('{ search: "far", voice: [far away] }', '{ voice: [far away] }'),
+     "{branch.search} is not set for Far Away"),
+    (BRANCHY.replace('search: "home"', 'search: ""'), "non-empty text"),
+])
+def test_bad_params(text, fragment):
+    with pytest.raises(FlowError) as e:
+        load(text)
+    assert fragment in str(e.value)
+
+
+def test_aroma_branches(repo_flows_dir):
+    f = FlowStore(repo_flows_dir).reload().get("aroma_cappuccino")
+    branch = f.params["branch"]
+    assert branch.default == "קרית גת" and "צומת בית קמה" in branch.choices
+    steps = f.to_wire({"branch": "צומת בית קמה"})["steps"]
+    texts = [str(s["params"]) for s in steps]
+    assert not any("{branch" in t for t in texts)
+    assert any("'value': 'בית קמה'" in t for t in texts)
+    assert any("מארומה צומת בית קמה" in t for t in texts)

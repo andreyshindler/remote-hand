@@ -57,6 +57,31 @@ class Match:
     phrase: str
 
 
+def _contains(norm: str, phrase: str) -> bool:
+    return re.search(rf"(?:^| ){_HEB_PREFIX}{re.escape(phrase)}(?= |$)", norm) is not None
+
+
+def choice_phrases(label: str, choice: Any) -> list[str]:
+    """Normalised words that pick a parameter choice: its ``voice`` list plus its label."""
+    return list(dict.fromkeys(n for n in (normalize(p) for p in [*choice.voice, label]) if n))
+
+
+def pick_params(flow: Flow, text: str) -> dict[str, str]:
+    """The parameter choices named in *text* (longest matching phrase wins per parameter).
+    Parameters not mentioned are left out, so the run uses their default."""
+    norm = normalize(text)
+    picked: dict[str, str] = {}
+    for pname, param in flow.params.items():
+        best: tuple[int, str] | None = None
+        for label, choice in param.choices.items():
+            for phrase in choice_phrases(label, choice):
+                if _contains(norm, phrase) and (best is None or len(phrase) > best[0]):
+                    best = (len(phrase), label)
+        if best is not None:
+            picked[pname] = best[1]
+    return picked
+
+
 def match_flows(text: str, flows: Iterable[Flow]) -> list[Match]:
     """Flows whose phrase appears in *text*, best (longest phrase) first, one entry per flow.
 
@@ -68,7 +93,7 @@ def match_flows(text: str, flows: Iterable[Flow]) -> list[Match]:
     best: dict[str, Match] = {}
     for flow in flows:
         for phrase in flow_phrases(flow):
-            if re.search(rf"(?:^| ){_HEB_PREFIX}{re.escape(phrase)}(?= |$)", norm):
+            if _contains(norm, phrase):
                 cur = best.get(flow.name)
                 if cur is None or len(phrase) > len(cur.phrase):
                     best[flow.name] = Match(flow, phrase)
@@ -131,7 +156,12 @@ class Transcriber:
 
 def prompt_for(flows: Iterable[Flow]) -> str:
     """A short hint for the speech model: the trigger phrases, so it spells them the same way."""
+    flows = list(flows)
     words: list[str] = []
     for f in flows:
         words.extend(p for p in f.voice)
+    for f in flows:
+        for param in f.params.values():
+            for label, choice in param.choices.items():
+                words.extend(choice.voice or [label])
     return ", ".join(dict.fromkeys(words))[:400]

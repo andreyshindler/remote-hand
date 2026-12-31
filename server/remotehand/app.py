@@ -11,7 +11,7 @@ import secrets
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import ValidationError
@@ -101,6 +101,8 @@ def flow_to_dict(svc: Services, name: str) -> dict[str, Any]:
         "has_confirm": f.has_confirm,
         "on_cancel": f.on_cancel,
         "voice_auto": f.voice_auto,
+        "params": {k: {"default": p.default, "choices": list(p.choices)}
+                   for k, p in f.params.items()},
         "source": f.source,
         "schedule": None,
     }
@@ -248,10 +250,13 @@ def create_app(settings: Settings | None = None, enable_telegram: bool = True) -
 
     @app.post("/flows/{name}/run", dependencies=auth, status_code=202)
     async def run_flow(
-        name: str, device: str | None = None, force: bool = False
+        request: Request, name: str, device: str | None = None, force: bool = False
     ) -> dict[str, Any]:
+        # Any other query parameter picks a flow parameter: ?branch=צומת בית קמה
+        params = {k: v for k, v in request.query_params.items() if k not in ("device", "force")}
         try:
-            run = await svc.runs.start(name, device=device, source="api", force=force)
+            run = await svc.runs.start(name, device=device, source="api", force=force,
+                                       params=params or None)
         except RunRejected as e:
             code = 404 if str(e).startswith("unknown flow") else 409
             raise HTTPException(code, str(e)) from None

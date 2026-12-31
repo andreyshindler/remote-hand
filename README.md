@@ -146,6 +146,11 @@ Commands:
 (or name) it contains, and replies with a **▶️ Run** button. Nothing starts until you tap
 it, and a flow's own `confirm` step still asks before paying.
 
+If the flow has `params`, the message can also name a choice: "קפוצ'ינו בבית קמה" picks the
+`branch` choice whose `voice` words (or label) appear in it; otherwise the default is used.
+The same works as `/run aroma_cappuccino בית קמה` and `POST /flows/{name}/run?branch=...`
+(those two refuse a choice they don't know).
+
 A flow with `voice_auto: true` skips the Run button: when a message matches only that
 flow, it starts at once and the reply carries a **⏹ Stop** button in case the message was
 misheard. `voice_auto` is only accepted on flows that have a `confirm` step, so the one
@@ -248,6 +253,12 @@ voice: ["קפה", "ארומה"]       # optional: phrases that start it from a v
 on_cancel: coffee_undo         # optional: flow to run when the run stops at its confirm step
 voice_auto: true               # optional: a matching voice/text message starts it without a
                                #   Run button (needs a confirm step)
+params:                        # optional: values picked per run, used in steps as
+  branch:                      #   {branch} (the label) or {branch.<field>}
+    default: Home
+    choices:
+      Home: { search: "home", voice: ["home"] }
+      Beit Kama: { search: "בית קמה", voice: ["בית קמה"] }
 schedule:                      # optional
   cron: "45 7 * * *"           # min hour day month weekday
   timezone: Asia/Jerusalem

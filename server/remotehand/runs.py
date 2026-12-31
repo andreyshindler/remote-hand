@@ -48,6 +48,7 @@ class ActiveRun:
     watchdog: asyncio.Task | None = None
     confirm: PendingConfirm | None = None
     last_step_screenshot: str | None = None
+    params: dict[str, str] = field(default_factory=dict)
 
 
 StartedCb = Callable[[Run, Flow], Awaitable[None]]
@@ -173,6 +174,7 @@ class RunManager:
         device: str | None = None,
         source: str = "api",
         force: bool = False,
+        params: dict[str, str] | None = None,
     ) -> Run:
         async with self._start_lock:
             flow = self.flows.get(flow_name)
@@ -180,6 +182,10 @@ class RunManager:
                 if flow_name in {Path(k).stem for k in self.flows.errors}:
                     raise RunRejected(f"flow {flow_name!r} has errors and cannot run")
                 raise RunRejected(f"unknown flow {flow_name!r}")
+            try:
+                values = flow.resolve_params(params)
+            except ValueError as e:
+                raise RunRejected(str(e)) from None
             device = self.resolve_device(flow, device)
             if not self.hub.is_connected(device):
                 raise RunRejected(f"device {device!r} is not connected")
@@ -214,18 +220,18 @@ class RunManager:
                 id=run_id, flow=flow.name, device=device, source=source, forced=force,
                 status=RunStatus.RUNNING, step_count=len(flow.steps),
             ))
-            active = ActiveRun(run_id=run_id, flow=flow, device=device)
+            active = ActiveRun(run_id=run_id, flow=flow, device=device, params=values)
             self.active[device] = active
 
         try:
-            await self.hub.send(device, P.RunFlow(run_id=run_id, flow=flow.to_wire()))
+            await self.hub.send(device, P.RunFlow(run_id=run_id, flow=flow.to_wire(values)))
         except DeviceOffline as e:
             await self._finish(active, ok=False, error=str(e))
             raise RunRejected(str(e)) from None
 
         active.watchdog = asyncio.create_task(self._watchdog(active))
-        log.info("Run %s started: %s on %s (source=%s, force=%s)", run_id, flow.name,
-                 device, source, force)
+        log.info("Run %s started: %s on %s (source=%s, force=%s, params=%s)", run_id,
+                 flow.name, device, source, force, values)
         for cb in self.listeners.started:
             self._emit(cb(run, flow))
         return run

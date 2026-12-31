@@ -98,3 +98,15 @@ def test_transcriber_disabled_and_fake_model(tmp_path):
     assert asyncio.run(t.transcribe(b"OGG", prompt="קפה")) == "תזמין קפה"
     assert calls["audio"] == b"OGG" and calls["language"] == "he" and calls["initial_prompt"] == "קפה"
     assert t.loaded
+
+
+def test_pick_params_from_message(repo_flows_dir):
+    from remotehand.flows import FlowStore
+    from remotehand.voice import pick_params
+    f = FlowStore(repo_flows_dir).reload().get("aroma_cappuccino")
+    assert pick_params(f, "תזמין לי קפוצ׳ינו") == {}
+    assert pick_params(f, "תזמין לי קפוצ׳ינו בבית קמה") == {"branch": "צומת בית קמה"}
+    assert pick_params(f, "קפוצינו בשכונה ט׳ בבאר שבע") == {"branch": "שכונה ט' באר שבע"}
+    assert pick_params(f, "קפוצ׳ינו בביג בבאר שבע") == {"branch": "ביג באר שבע"}
+    assert pick_params(f, "קפוצ׳ינו בקריית גת") == {"branch": "קרית גת"}
+    assert pick_params(f, "קפוצ׳ינו בתל אביב") == {}

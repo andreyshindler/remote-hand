@@ -417,6 +417,90 @@ class Schedule(BaseModel):
 # --------------------------------------------------------------------------
 
 
+_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?:\.([A-Za-z_][A-Za-z0-9_]*))?\}")
+
+
+class ParamChoice(BaseModel):
+    """One value of a flow parameter. Besides ``voice`` it may carry any text fields,
+    used in steps as ``{param.field}``; ``{param}`` alone is the choice's label."""
+
+    model_config = ConfigDict(extra="allow")
+
+    voice: list[str] = Field(default_factory=list,
+                             description="Words that pick this choice in a message")
+
+    @model_validator(mode="after")
+    def _text_fields(self) -> "ParamChoice":
+        for k, v in (self.model_extra or {}).items():
+            if not isinstance(v, str) or not v.strip():
+                raise ValueError(f"{k}: must be non-empty text")
+        if any(not p.strip() for p in self.voice):
+            raise ValueError("voice: phrases must not be empty")
+        return self
+
+    def field(self, name: str) -> str | None:
+        return (self.model_extra or {}).get(name)
+
+
+class FlowParam(BaseModel):
+    """A value picked per run, e.g. which branch to order from."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default: str
+    choices: dict[str, ParamChoice] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _default_is_a_choice(self) -> "FlowParam":
+        if self.default not in self.choices:
+            raise ValueError(f"default {self.default!r} is not one of the choices")
+        return self
+
+
+def _substitute(obj: Any, params: dict[str, FlowParam], values: dict[str, str]) -> Any:
+    if isinstance(obj, str):
+        def repl(m: re.Match) -> str:
+            param = params[m.group(1)]
+            label = values.get(m.group(1), param.default)
+            if m.group(2) is None:
+                return label
+            text = param.choices[label].field(m.group(2))
+            assert text is not None  # checked when the flow was loaded
+            return text
+        return _PLACEHOLDER.sub(repl, obj)
+    if isinstance(obj, list):
+        return [_substitute(x, params, values) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _substitute(v, params, values) for k, v in obj.items()}
+    return obj
+
+
+def _placeholder_problems(steps: list[Step], params: dict[str, FlowParam]) -> list[str]:
+    problems: list[str] = []
+
+    def walk(obj: Any, where: str) -> None:
+        if isinstance(obj, str):
+            for m in _PLACEHOLDER.finditer(obj):
+                name, fld = m.group(1), m.group(2)
+                if name not in params:
+                    problems.append(f"{where}: unknown parameter {{{name}}}")
+                elif fld is not None:
+                    missing = [c for c, ch in params[name].choices.items() if ch.field(fld) is None]
+                    if missing:
+                        problems.append(f"{where}: {{{name}.{fld}}} is not set for "
+                                        + ", ".join(missing))
+        elif isinstance(obj, list):
+            for x in obj:
+                walk(x, where)
+        elif isinstance(obj, dict):
+            for v in obj.values():
+                walk(v, where)
+
+    for i, step in enumerate(steps):
+        walk(step.to_wire()["params"], f"step {i + 1}")
+    return problems
+
+
 class Flow(BaseModel):
     name: str
     description: str = ""
@@ -426,6 +510,7 @@ class Flow(BaseModel):
     voice: list[str] = Field(default_factory=list)
     on_cancel: str | None = None
     voice_auto: bool = False
+    params: dict[str, FlowParam] = Field(default_factory=dict)
     steps: list[Step]
     source: str = ""
 
@@ -433,8 +518,22 @@ class Flow(BaseModel):
     def has_confirm(self) -> bool:
         return any(s.action == "confirm" for s in self.steps)
 
-    def to_wire(self) -> dict[str, Any]:
-        return {"name": self.name, "steps": [s.to_wire() for s in self.steps]}
+    def resolve_params(self, chosen: dict[str, str] | None = None) -> dict[str, str]:
+        """Every parameter's choice for a run: *chosen* where given, else the default.
+        Raises ``ValueError`` for an unknown parameter or choice."""
+        chosen = dict(chosen or {})
+        for k, v in chosen.items():
+            if k not in self.params:
+                raise ValueError(f"{self.name} has no parameter {k!r}")
+            if v not in self.params[k].choices:
+                raise ValueError(f"{v!r} is not a known {k} for {self.name}")
+        return {k: chosen.get(k, p.default) for k, p in self.params.items()}
+
+    def to_wire(self, values: dict[str, str] | None = None) -> dict[str, Any]:
+        steps = [s.to_wire() for s in self.steps]
+        if self.params:
+            steps = _substitute(steps, self.params, self.resolve_params(values))
+        return {"name": self.name, "steps": steps}
 
 
 class _FlowHeader(BaseModel):
@@ -453,6 +552,7 @@ class _FlowHeader(BaseModel):
     voice_auto: bool = Field(
         False, description="Start right away when a voice/text message matches only this flow, "
                            "without a Run button. Needs a confirm step.")
+    params: dict[str, FlowParam] = Field(default_factory=dict)
     steps: list[Any] = Field(min_length=1)
 
     @field_validator("voice")
@@ -498,6 +598,12 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
             raise FlowError(source, ["on_cancel: must name a different flow"])
         if not any(s.action == "confirm" for s in steps):
             raise FlowError(source, ["on_cancel: the flow has no confirm step, so it never applies"])
+    for pname in header.params:
+        if not _NAME_RE.match(pname) or "-" in pname:
+            raise FlowError(source, [f"params: {pname!r} may only contain letters, digits and '_'"])
+    placeholder_problems = _placeholder_problems(steps, header.params)
+    if placeholder_problems:
+        raise FlowError(source, placeholder_problems)
     if header.voice_auto and not any(s.action == "confirm" for s in steps):
         raise FlowError(source, ["voice_auto: only allowed for a flow with a confirm step, "
                                  "so a misheard message can never finish a run on its own"])
@@ -510,6 +616,7 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
         voice=header.voice,
         on_cancel=header.on_cancel,
         voice_auto=header.voice_auto,
+        params=header.params,
         steps=steps,
         source=source,
     )

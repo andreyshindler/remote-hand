@@ -225,7 +225,7 @@ class Query:
 def test_voice_button_starts_run_or_reports_rejection(bot):
     started = {}
 
-    async def fake_start(name, device=None, source="api", force=False):
+    async def fake_start(name, device=None, source="api", force=False, params=None):
         started.update(name=name, source=source)
         return SimpleNamespace(flow=name, device="tablet", id="abc123")
 
@@ -256,15 +256,16 @@ def test_voice_button_starts_run_or_reports_rejection(bot):
 def test_voice_auto_flow_starts_without_a_button(bot):
     started = {}
 
-    async def fake_start(name, device=None, source="api", force=False):
-        started.update(name=name, source=source, force=force)
+    async def fake_start(name, device=None, source="api", force=False, params=None):
+        started.update(name=name, source=source, force=force, params=params)
         return SimpleNamespace(flow=name, device="tablet", id="abc123", is_final=False)
 
     bot.svc.runs.start = fake_start
     msg = VoiceMsg()
     msg.text = "תזמין לי קפוצ'ינו"
     run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
-    assert started == {"name": "aroma_cappuccino", "source": "voice", "force": False}
+    assert started == {"name": "aroma_cappuccino", "source": "voice", "force": False,
+                       "params": None}
     assert "Running aroma_cappuccino" in msg.texts[0] and "approve" in msg.texts[0]
     assert _buttons(msg.markups[0]) == [("⏹ Stop", "st:abc123")]
 
@@ -320,3 +321,55 @@ def test_stop_button_aborts_the_run(bot):
     q = StopQuery("st:abc123")
     run(bot.on_stop(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=99)), ctx()))
     assert q.edits == [] and aborted == ["tablet"]
+
+
+def _capture_start(bot):
+    started = {}
+
+    async def fake_start(name, device=None, source="api", force=False, params=None):
+        started.update(name=name, device=device, source=source, force=force, params=params)
+        return SimpleNamespace(flow=name, device="tablet", id="abc123", is_final=False)
+
+    bot.svc.runs.start = fake_start
+    return started
+
+
+def test_voice_picks_the_branch(bot):
+    started = _capture_start(bot)
+    msg = VoiceMsg()
+    msg.text = "תזמין לי קפוצ'ינו בבית קמה"
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert started["params"] == {"branch": "צומת בית קמה"}
+    assert "Running aroma_cappuccino · צומת בית קמה" in msg.texts[0]
+
+    msg = VoiceMsg()
+    msg.text = "קפוצ'ינו בתל אביב"            # unknown branch: the default, shown in the reply
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert started["params"] is None and "· קרית גת" in msg.texts[0]
+
+
+def test_run_command_with_branch(bot):
+    started = _capture_start(bot)
+    up, m = update()
+    run(bot.cmd_run(up, ctx("aroma_cappuccino", "בית", "קמה", "force")))
+    assert started["params"] == {"branch": "צומת בית קמה"} and started["force"] is True
+    assert "· צומת בית קמה" in m.texts[0]
+
+    started.clear()
+    up, m = update()
+    run(bot.cmd_run(up, ctx("aroma_cappuccino", "tablet")))
+    assert started["device"] == "tablet" and started["params"] is None
+
+    started.clear()
+    up, m = update()
+    run(bot.cmd_run(up, ctx("aroma_cappuccino", "חיפה")))
+    assert started == {} and "don't know 'חיפה'" in m.texts[0] and "צומת בית קמה" in m.texts[0]
+
+
+def test_param_buttons_round_trip(bot):
+    from remotehand.telegram_bot import decode_params, encode_params
+    f = bot.svc.flows.get("aroma_cappuccino")
+    code = encode_params(f, {"branch": "צומת בית קמה"})
+    assert decode_params(f, code) == {"branch": "צומת בית קמה"}
+    assert decode_params(f, encode_params(f, {})) == {}
+    assert len(f"vr:{f.name}:{code}".encode()) <= 64

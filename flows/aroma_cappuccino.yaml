@@ -1,9 +1,11 @@
-# Order one cappuccino (₪14, default options) from Aroma Kiryat Gat, take-away,
+# Order one cappuccino (₪14, default options) from an Aroma branch (Kiryat Gat
+# unless the message names another one, e.g. "קפוצ'ינו בבית קמה"), take-away,
 # paid with Aroma credit. Mapped from the real app on 2026-12-31.
 #
 # Safety:
-#  - Branch check: stops unless the chosen branch is "קרית גת" (if that branch is
-#    closed, the first "בחירה" button belongs to another branch and the check fails).
+#  - Branch check: the flow types the branch into "חיפוש סניף" and stops unless the
+#    chosen branch's name contains it (a closed branch has no "בחירה" button, so
+#    then the first one belongs to another branch and the check fails).
 #  - Cart check: stops unless the cart total is exactly 14, so leftovers in the
 #    tray or a wrong product never get paid for.
 #  - Choosing the payment method charges nothing. The charge happens only on
@@ -11,7 +13,7 @@
 #  - On Cancel the order stays on the "אישור הזמנה" screen, unpaid.
 #    on_cancel runs aroma_cancel, which cancels it in the app.
 name: aroma_cappuccino
-description: קפוצ'ינו מארומה קרית גת (לקחת, ארומה קרדיט, ₪14)
+description: קפוצ'ינו מארומה (לקחת, ארומה קרדיט, ₪14), ברירת מחדל קרית גת
 device: tablet
 voice: ["קפוצ'ינו", "קפוצינו"]   # only the word cappuccino (both spellings Whisper may write)
 # Cancel in Telegram (or no answer in time) leaves an unpaid order on the
@@ -20,6 +22,31 @@ on_cancel: aroma_cancel
 # A voice/text message that matches only this flow starts it right away (no Run
 # button); the confirm step before "אישור הזמנה" is still the only tap needed.
 voice_auto: true
+# Which branch. "search" is typed into the app's "חיפוש סניף" box and must appear in
+# the branch's name as the app shows it; "voice" are the words that pick it.
+# Names marked "unverified" were not seen in the app yet: if one is wrong, the
+# run stops at the branch check (nothing is ordered) and the entry gets fixed.
+params:
+  branch:
+    default: קרית גת
+    choices:
+      קרית גת:               { search: "קרית גת", voice: ["קרית גת", "קריית גת"] }
+      ביג קסטינה:            { search: "קסטינה", voice: ["קסטינה"] }
+      שער סילבר אשקלון:      { search: "סילבר", voice: ["סילבר", "שער סילבר"] }
+      גלובוס סנטר אשקלון:    { search: "גלובוס", voice: ["גלובוס"] }
+      עד הלום:               { search: "עד הלום", voice: ["עד הלום"] }
+      צומת בית קמה:          { search: "בית קמה", voice: ["בית קמה"] }
+      קניון גירון:           { search: "גירון", voice: ["גירון"] }               # unverified
+      נתיבות:                { search: "נתיבות", voice: ["נתיבות"] }             # unverified
+      ברוש:                  { search: "ברוש", voice: ["ברוש"] }                 # unverified
+      שואבה:                 { search: "שואבה", voice: ["שואבה"] }               # unverified
+      שוקת:                  { search: "שוקת", voice: ["שוקת"] }                 # unverified
+      נשיאים באר שבע:        { search: "נשיאים", voice: ["נשיאים"] }             # unverified
+      רגר באר שבע:           { search: "רגר", voice: ["רגר"] }                   # unverified
+      גרנד באר שבע:          { search: "גרנד", voice: ["גרנד", "הגרנד"] }        # unverified
+      שכונה ט' באר שבע:      { search: "שכונה ט", voice: ["שכונה ט"] }
+      תחנה מרכזית באר שבע:   { search: "מרכזית באר שבע", voice: ["תחנה מרכזית", "התחנה המרכזית"] }  # unverified
+      ביג באר שבע:           { search: "ביג באר שבע", voice: ["ביג באר שבע", "ביג בבאר שבע"] }    # unverified
 schedule:
   cron: "50 7 * * *"
   timezone: Asia/Jerusalem
@@ -49,8 +76,11 @@ steps:
   - sleep: 2000
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
-  - click: { text: "בחירה", timeout_ms: 20000 }
-  - wait_for: { resourceId: tvStoreName, text: "קרית גת" }
+  # Branch list: search for the branch, take the first "בחירה", check the name
+  - set_text: { resourceId: svSearch, text: "חיפוש סניף", value: "{branch.search}", timeout_ms: 20000 }
+  - sleep: 2000
+  - click: { resourceId: tvBtnSelect, text: "בחירה" }
+  - wait_for: { resourceId: tvStoreName, textContains: "{branch.search}" }
   - click: { resourceId: tvPickupTitle, text: "לקחת" }
   # Menu grid -> drinks -> cappuccino (exact text, so not "קפוצ'ינו גדול")
   - click: { resourceId: tvTitle, text: "משקאות", timeout_ms: 20000 }
@@ -59,7 +89,7 @@ steps:
   - click: { resourceId: btnAddToOrder }
   # Tray: right branch, take-away, only this cappuccino
   - click: { resourceId: rlTotalFloatingButton, timeout_ms: 15000 }
-  - wait_for: { resourceId: tvStoreName, textContains: "קרית גת" }
+  - wait_for: { resourceId: tvStoreName, textContains: "{branch.search}" }
   - wait_for: { resourceId: tvPickUpMethod, text: "לקחת" }
   - wait_for: { resourceId: rlProductView, descContains: "קפוצ'ינו" }
   - wait_for: { resourceId: tvAmount, text: "14" }
@@ -68,8 +98,8 @@ steps:
   - wait_for: { text: "בחירת אמצעי תשלום", timeout_ms: 15000 }
   - click: { resourceId: llAromaCredit }
   - wait_for: { text: "אמצעי התשלום אושר", timeout_ms: 20000 }
-  - wait_for: { resourceId: tvName, text: "קרית גת" }
-  - confirm: { message: "להזמין קפוצ'ינו ב-₪14 מארומה קרית גת (לקחת, ארומה קרדיט)?", timeout_ms: 180000 }
+  - wait_for: { resourceId: tvName, textContains: "{branch.search}" }
+  - confirm: { message: "להזמין קפוצ'ינו ב-₪14 מארומה {branch} (לקחת, ארומה קרדיט)?", timeout_ms: 180000 }
   # The only step that charges. retries: 0 so it is never tapped twice.
   - click: { resourceId: btnMakeOrder, retries: 0 }
   - sleep: 6000

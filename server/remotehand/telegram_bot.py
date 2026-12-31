@@ -21,7 +21,9 @@ from .devices import DeviceError, DeviceOffline
 from .flows import Flow
 from .runs import ON_CANCEL_SOURCE, RunRejected, as_utc
 from .uitree import count_nodes, render_outline
-from .voice import Transcriber, VoiceDisabled, flow_phrases, match_flows, prompt_for
+from .voice import (
+    Transcriber, VoiceDisabled, choice_phrases, flow_phrases, match_flows, pick_params, prompt_for,
+)
 
 if TYPE_CHECKING:
     from .app import Services
@@ -100,6 +102,32 @@ def format_run_result(run: Run, steps: list[StepRecord], flow: Flow | None) -> s
     if run.status == "aborted":
         return f"⏹ {run.flow} aborted\n{head}\n{describe_failure(run, flow)}"
     return f"❌ {run.flow} failed\n{head}\n{describe_failure(run, flow)}"
+
+
+def param_note(flow: Flow, picked: dict[str, str]) -> str:
+    """' · צומת בית קמה' for the parameters of a run (picked or default), or ''."""
+    if not flow.params:
+        return ""
+    return "".join(f" · {v}" for v in flow.resolve_params(picked).values())
+
+
+def encode_params(flow: Flow, picked: dict[str, str]) -> str:
+    """Choice indexes in parameter order, e.g. '3.0' (fits Telegram's 64-byte callback data)."""
+    out = []
+    for pname, param in flow.params.items():
+        labels = list(param.choices)
+        out.append(str(labels.index(picked[pname])) if pname in picked else "")
+    return ".".join(out)
+
+
+def decode_params(flow: Flow, code: str) -> dict[str, str]:
+    picked: dict[str, str] = {}
+    parts = code.split(".") if code else []
+    for (pname, param), part in zip(flow.params.items(), parts):
+        labels = list(param.choices)
+        if part.isdigit() and int(part) < len(labels):
+            picked[pname] = labels[int(part)]
+    return picked
 
 
 class TelegramBot:
@@ -214,6 +242,10 @@ class TelegramBot:
                 line += f"\n   ↩️ on cancel runs {f.on_cancel}"
             if f.voice_auto:
                 line += "\n   🎙 starts straight from a voice/text message"
+            for pname, param in f.params.items():
+                others = [c for c in param.choices if c != param.default]
+                line += (f"\n   📍 {pname}: {param.default} (default)"
+                         + (f" + {len(others)} more" if others else ""))
             lines.append(line)
         if not lines:
             lines.append(f"No flows in {store.directory}.")
@@ -232,18 +264,37 @@ class TelegramBot:
         name = args.pop(0)
         force = False
         device = None
+        words = []
         for a in args:
             if a.lower() in ("force", "-f", "--force"):
                 force = True
-            else:
+            elif a in self.svc.settings.device_tokens:
                 device = a
+            else:
+                words.append(a)
+        flow = self.svc.flows.get(name)
+        params: dict[str, str] = {}
+        if words:
+            text = " ".join(words)
+            if flow is not None and flow.params:
+                params = pick_params(flow, text)
+            if not params:
+                hint = ""
+                if flow is not None and flow.params:
+                    hint = "\nKnown: " + "; ".join(
+                        f"{p}: " + ", ".join(param.choices) for p, param in flow.params.items())
+                await update.effective_message.reply_text(
+                    _clip(f"🚫 I don't know {text!r} for {name}.{hint}", MESSAGE_LIMIT))
+                return
         try:
-            run = await self.svc.runs.start(name, device=device, source="telegram", force=force)
+            run = await self.svc.runs.start(name, device=device, source="telegram", force=force,
+                                            params=params or None)
         except RunRejected as e:
             await update.effective_message.reply_text(f"🚫 {e}")
             return
+        note = param_note(flow, params) if flow else ""
         await update.effective_message.reply_text(
-            f"▶️ Started {run.flow} on {run.device} (run {run.id})"
+            f"▶️ Started {run.flow}{note} on {run.device} (run {run.id})"
         )
 
     async def cmd_screen(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -392,7 +443,8 @@ class TelegramBot:
         matches = match_flows(text, flows.values())
         quote = f"🎙 \"{text}\"\n" if heard else ""
         if len(matches) == 1 and matches[0].flow.voice_auto:
-            await self._auto_start(msg, matches[0].flow, quote, edit)
+            f = matches[0].flow
+            await self._auto_start(msg, f, quote, edit, pick_params(f, text))
             return
         if not matches:
             known = []
@@ -405,11 +457,16 @@ class TelegramBot:
         else:
             if len(matches) == 1:
                 f = matches[0].flow
-                reply = quote + f"Run {f.name}?" + (f"\n{f.description}" if f.description else "")
+                reply = (quote + f"Run {f.name}{param_note(f, pick_params(f, text))}?"
+                         + (f"\n{f.description}" if f.description else ""))
             else:
                 reply = quote + "Which flow?"
-            buttons = [InlineKeyboardButton(f"▶️ {m.flow.name}", callback_data=f"{VOICE_CB}:{m.flow.name}")
-                       for m in matches]
+            buttons = []
+            for m in matches:
+                data = f"{VOICE_CB}:{m.flow.name}"
+                if m.flow.params:
+                    data += ":" + encode_params(m.flow, pick_params(m.flow, text))
+                buttons.append(InlineKeyboardButton(f"▶️ {m.flow.name}", callback_data=data))
             markup = InlineKeyboardMarkup([buttons, [
                 InlineKeyboardButton("✖️ Cancel", callback_data=f"{VOICE_CB}:")]])
         reply = _clip(reply, MESSAGE_LIMIT)
@@ -418,7 +475,8 @@ class TelegramBot:
         else:
             await msg.reply_text(reply, reply_markup=markup)
 
-    async def _auto_start(self, msg, flow: Flow, quote: str, edit=None) -> None:
+    async def _auto_start(self, msg, flow: Flow, quote: str, edit=None,
+                          params: dict[str, str] | None = None) -> None:
         async def say(text: str, markup=None):
             text = _clip(text, MESSAGE_LIMIT)
             if edit is not None:
@@ -426,13 +484,14 @@ class TelegramBot:
             return await msg.reply_text(text, reply_markup=markup)
 
         try:
-            run = await self.svc.runs.start(flow.name, source="voice")
+            run = await self.svc.runs.start(flow.name, source="voice", params=params or None)
         except RunRejected as e:
             await say(quote + f"🚫 {flow.name}: {e}\n(/run {flow.name} force skips the rate limit)")
             return
         markup = InlineKeyboardMarkup([[
             InlineKeyboardButton("⏹ Stop", callback_data=f"{STOP_CB}:{run.id}")]])
-        sent = await say(quote + f"▶️ Running {run.flow} on {run.device} (run {run.id})\n"
+        note = param_note(flow, params or {})
+        sent = await say(quote + f"▶️ Running {run.flow}{note} on {run.device} (run {run.id})\n"
                          "You'll be asked to approve before anything is paid.", markup)
         if run.is_final:
             return  # already over (e.g. the device dropped): nothing to stop
@@ -466,14 +525,16 @@ class TelegramBot:
         if user is None or user.id not in self.allowed:
             await q.answer("Not allowed", show_alert=True)
             return
-        name = (q.data or "").split(":", 1)[1]
+        _, name, *rest = (q.data or "").split(":", 2)
         original = (q.message.text or "") if q.message else ""
         if not name:
             await q.answer("Cancelled")
             await q.edit_message_text(original + "\n✖️ Cancelled", reply_markup=None)
             return
+        flow = self.svc.flows.get(name)
+        params = decode_params(flow, rest[0]) if (flow and rest) else {}
         try:
-            run = await self.svc.runs.start(name, source="voice")
+            run = await self.svc.runs.start(name, source="voice", params=params or None)
         except RunRejected as e:
             await q.answer()
             await q.edit_message_text(original + f"\n🚫 {e}\n(/run {name} force skips the rate limit)",

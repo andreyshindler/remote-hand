@@ -521,3 +521,26 @@ def test_rate_limit_counts_only_successful_runs(client):
     r = client.post("/flows/quick/run", headers=AUTH)
     assert r.status_code == 409 and "succeeded" in r.json()["detail"]
     ws.__exit__(None, None, None)
+
+
+def test_run_with_a_branch(client):
+    ws, sock = connect(client)
+    sock.receive_json()
+    r = client.post("/flows/aroma_cappuccino/run",
+                    params={"branch": "צומת בית קמה", "force": "true"}, headers=AUTH)
+    assert r.status_code == 202, r.text
+    msg = sock.receive_json()
+    params = [s["params"] for s in msg["flow"]["steps"]]
+    assert {"text": "חיפוש סניף", "resourceId": "svSearch", "index": 0,
+            "value": "בית קמה"} in params
+    assert any("מארומה צומת בית קמה" in p.get("message", "") for p in params)
+    client.post("/devices/tablet/abort", headers=AUTH)
+    ws.__exit__(None, None, None)
+
+
+def test_run_with_unknown_branch_is_refused(client):
+    ws, sock = connect(client)
+    sock.receive_json()
+    r = client.post("/flows/aroma_cappuccino/run", params={"branch": "תל אביב"}, headers=AUTH)
+    assert r.status_code == 409 and "not a known branch" in r.json()["detail"]
+    ws.__exit__(None, None, None)
