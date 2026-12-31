@@ -1,0 +1,28 @@
+# Aroma branches the order flows can use (shared by every Aroma flow through
+# "choices_from: aroma_branches"). Branches added from Telegram ("איזה סניפים")
+# are stored on the server in DATA_DIR/choices/aroma_branches.yaml, not here.
+#
+#   label: { search: ..., voice: [...] }
+#   label  - shown in messages and in the confirm question
+#   search - typed into the app's "חיפוש סניף" box; must appear in the branch's
+#            name as the app shows it (the flow checks this before ordering)
+#   voice  - the words that pick the branch in a message ("קפוצ'ינו בבית קמה")
+# Entries marked "unverified" were not seen in the app yet: if one is wrong, the
+# run stops at the branch check (nothing is ordered); "רענן סניפים" shows which.
+קרית גת:               { search: "קרית גת", voice: ["קרית גת", "קריית גת"] }
+ביג קסטינה:            { search: "קסטינה", voice: ["קסטינה"] }
+שער סילבר אשקלון:      { search: "סילבר", voice: ["סילבר", "שער סילבר"] }
+גלובוס סנטר אשקלון:    { search: "גלובוס", voice: ["גלובוס"] }
+עד הלום:               { search: "עד הלום", voice: ["עד הלום"] }
+צומת בית קמה:          { search: "בית קמה", voice: ["בית קמה"] }
+קניון גירון:           { search: "גירון", voice: ["גירון"] }               # unverified
+נתיבות:                { search: "נתיבות", voice: ["נתיבות"] }             # unverified
+ברוש:                  { search: "ברוש", voice: ["ברוש"] }                 # unverified
+שואבה:                 { search: "שואבה", voice: ["שואבה"] }               # unverified
+שוקת:                  { search: "שוקת", voice: ["שוקת"] }                 # unverified
+נשיאים באר שבע:        { search: "נשיאים", voice: ["נשיאים"] }             # unverified
+רגר באר שבע:           { search: "רגר", voice: ["רגר"] }                   # unverified
+גרנד באר שבע:          { search: "גרנד", voice: ["גרנד", "הגרנד"] }        # unverified
+שכונה ט' באר שבע:      { search: "שכונה ט", voice: ["שכונה ט"] }
+תחנה מרכזית באר שבע:   { search: "מרכזית באר שבע", voice: ["תחנה מרכזית", "התחנה המרכזית"] }  # unverified
+ביג באר שבע:           { search: "ביג באר שבע", voice: ["ביג באר שבע", "ביג בבאר שבע"] }    # unverified

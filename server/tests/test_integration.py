@@ -531,8 +531,7 @@ def test_run_with_a_branch(client):
     assert r.status_code == 202, r.text
     msg = sock.receive_json()
     params = [s["params"] for s in msg["flow"]["steps"]]
-    assert {"text": "חיפוש סניף", "resourceId": "svSearch", "index": 0,
-            "value": "בית קמה"} in params
+    assert {"resourceId": "svSearch", "index": 0, "value": "בית קמה"} in params
     assert any("מארומה צומת בית קמה" in p.get("message", "") for p in params)
     client.post("/devices/tablet/abort", headers=AUTH)
     ws.__exit__(None, None, None)

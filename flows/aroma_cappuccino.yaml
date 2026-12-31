@@ -22,31 +22,12 @@ on_cancel: aroma_cancel
 # A voice/text message that matches only this flow starts it right away (no Run
 # button); the confirm step before "אישור הזמנה" is still the only tap needed.
 voice_auto: true
-# Which branch. "search" is typed into the app's "חיפוש סניף" box and must appear in
-# the branch's name as the app shows it; "voice" are the words that pick it.
-# Names marked "unverified" were not seen in the app yet: if one is wrong, the
-# run stops at the branch check (nothing is ordered) and the entry gets fixed.
+# Which branch: the list is shared by the Aroma flows, in flows/choices/aroma_branches.yaml
+# (plus branches added from Telegram with "איזה סניפים").
 params:
   branch:
     default: קרית גת
-    choices:
-      קרית גת:               { search: "קרית גת", voice: ["קרית גת", "קריית גת"] }
-      ביג קסטינה:            { search: "קסטינה", voice: ["קסטינה"] }
-      שער סילבר אשקלון:      { search: "סילבר", voice: ["סילבר", "שער סילבר"] }
-      גלובוס סנטר אשקלון:    { search: "גלובוס", voice: ["גלובוס"] }
-      עד הלום:               { search: "עד הלום", voice: ["עד הלום"] }
-      צומת בית קמה:          { search: "בית קמה", voice: ["בית קמה"] }
-      קניון גירון:           { search: "גירון", voice: ["גירון"] }               # unverified
-      נתיבות:                { search: "נתיבות", voice: ["נתיבות"] }             # unverified
-      ברוש:                  { search: "ברוש", voice: ["ברוש"] }                 # unverified
-      שואבה:                 { search: "שואבה", voice: ["שואבה"] }               # unverified
-      שוקת:                  { search: "שוקת", voice: ["שוקת"] }                 # unverified
-      נשיאים באר שבע:        { search: "נשיאים", voice: ["נשיאים"] }             # unverified
-      רגר באר שבע:           { search: "רגר", voice: ["רגר"] }                   # unverified
-      גרנד באר שבע:          { search: "גרנד", voice: ["גרנד", "הגרנד"] }        # unverified
-      שכונה ט' באר שבע:      { search: "שכונה ט", voice: ["שכונה ט"] }
-      תחנה מרכזית באר שבע:   { search: "מרכזית באר שבע", voice: ["תחנה מרכזית", "התחנה המרכזית"] }  # unverified
-      ביג באר שבע:           { search: "ביג באר שבע", voice: ["ביג באר שבע", "ביג בבאר שבע"] }    # unverified
+    choices_from: aroma_branches
 schedule:
   cron: "50 7 * * *"
   timezone: Asia/Jerusalem
@@ -77,7 +58,7 @@ steps:
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
   # Branch list: search for the branch, take the first "בחירה", check the name
-  - set_text: { resourceId: svSearch, text: "חיפוש סניף", value: "{branch.search}", timeout_ms: 20000 }
+  - set_text: { resourceId: svSearch, value: "{branch.search}", timeout_ms: 20000 }
   - sleep: 2000
   - click: { resourceId: tvBtnSelect, text: "בחירה" }
   # A branch that isn't the nearest one opens "מצאנו סניף קרוב יותר אליך": keep
