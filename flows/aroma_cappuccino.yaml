@@ -59,6 +59,11 @@ steps:
   - sleep: 2000
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
+  # A tap made while the app is still settling (after closing a popup) can be
+  # lost and the app stays on its home screen (runs 8e7ca9b8, b19888f9 on
+  # 2026-12-31): if the branch list didn't open, tap "תפריט" once more.
+  - wait_for: { resourceId: svSearch, timeout_ms: 8000, retries: 0, optional: true }
+  - click: { contentDesc: "תפריט", timeout_ms: 3000, retries: 0, optional: true }
   # Branch list: search for the branch, take the first "בחירה", check the name
   - set_text: { resourceId: svSearch, value: "{branch.search}", timeout_ms: 20000 }
   - sleep: 2000
