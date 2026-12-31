@@ -45,7 +45,7 @@ def build_services(settings: Settings) -> Services:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     db = Database(settings.db_path)
     hub = DeviceHub(settings.device_tokens, request_timeout=settings.request_timeout_seconds)
-    flows = FlowStore(settings.flows_dir).reload()
+    flows = FlowStore(settings.flows_dir, settings.data_dir).reload()
     runs = RunManager(
         db, hub, flows, settings.screenshots_dir,
         default_device=settings.default_device,

@@ -443,18 +443,60 @@ class ParamChoice(BaseModel):
 
 
 class FlowParam(BaseModel):
-    """A value picked per run, e.g. which branch to order from."""
+    """A value picked per run, e.g. which branch to order from.
+
+    ``choices`` may be written in the flow, or shared between flows with
+    ``choices_from: <set>``: ``flows/choices/<set>.yaml`` plus the ones added from
+    Telegram (``DATA_DIR/choices/<set>.yaml``), merged in that order when flows load.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     default: str
-    choices: dict[str, ParamChoice] = Field(min_length=1)
+    choices: dict[str, ParamChoice] = Field(default_factory=dict)
+    choices_from: str | None = None
 
     @model_validator(mode="after")
     def _default_is_a_choice(self) -> "FlowParam":
+        if self.choices_from is not None:
+            if not _NAME_RE.match(self.choices_from):
+                raise ValueError("choices_from: may only contain letters, digits, '_' and '-'")
+            return self  # checked once the shared choices are merged in
+        if not self.choices:
+            raise ValueError("needs choices (or choices_from)")
         if self.default not in self.choices:
             raise ValueError(f"default {self.default!r} is not one of the choices")
         return self
+
+
+def _choices_problems(params: dict[str, FlowParam]) -> list[str]:
+    problems = []
+    for name, p in params.items():
+        if not p.choices:
+            problems.append(f"params.{name}: no choices")
+        elif p.default not in p.choices:
+            problems.append(f"params.{name}: default {p.default!r} is not one of the choices")
+    return problems
+
+
+def load_choice_set(path: Path) -> dict[str, ParamChoice]:
+    """A shared choice set: a mapping ``label: {field: text, voice: [...]}``."""
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except yaml.YAMLError as e:
+        raise FlowError(path.name, [f"YAML syntax error: {e}"]) from None
+    if not isinstance(data, dict):
+        raise FlowError(path.name, ["must be a mapping of label: {fields}"])
+    out: dict[str, ParamChoice] = {}
+    problems = []
+    for label, body in data.items():
+        try:
+            out[str(label)] = ParamChoice.model_validate(body or {})
+        except ValidationError as e:
+            problems += [f"{label}: {p}" for p in _fmt_validation_error(e)]
+    if problems:
+        raise FlowError(path.name, problems)
+    return out
 
 
 def _substitute(obj: Any, params: dict[str, FlowParam], values: dict[str, str]) -> Any:
@@ -601,7 +643,11 @@ def parse_flow(data: Any, source: str = "<flow>", default_name: str | None = Non
     for pname in header.params:
         if not _NAME_RE.match(pname) or "-" in pname:
             raise FlowError(source, [f"params: {pname!r} may only contain letters, digits and '_'"])
-    placeholder_problems = _placeholder_problems(steps, header.params)
+    # Parameters with shared choices are checked again by FlowStore once merged.
+    inline = {k: p for k, p in header.params.items() if p.choices_from is None}
+    placeholder_problems = _placeholder_problems(steps, inline)
+    placeholder_problems = [p for p in placeholder_problems
+                            if not any(f"{{{k}" in p for k in header.params if k not in inline)]
     if placeholder_problems:
         raise FlowError(source, placeholder_problems)
     if header.voice_auto and not any(s.action == "confirm" for s in steps):
@@ -640,17 +686,96 @@ def load_flow_file(path: Path) -> Flow:
     return parse_flow(data, source=path.name, default_name=path.stem)
 
 
-class FlowStore:
-    """All flows loaded from a directory, plus any load errors."""
+CHOICES_DIR = "choices"
 
-    def __init__(self, directory: Path):
+
+class FlowStore:
+    """All flows loaded from a directory, plus any load errors.
+
+    Shared parameter choices come from ``<directory>/choices/<set>.yaml`` and, for
+    ones added at runtime (Telegram), ``<data_dir>/choices/<set>.yaml``.
+    """
+
+    def __init__(self, directory: Path, data_dir: Path | None = None):
         self.directory = directory
+        self.data_dir = data_dir
         self.flows: dict[str, Flow] = {}
         self.errors: dict[str, str] = {}
+        # set name -> label -> choice, and where each label came from ("repo"/"added")
+        self.choice_sets: dict[str, dict[str, ParamChoice]] = {}
+        self.choice_origin: dict[str, dict[str, str]] = {}
+
+    def _added_path(self, set_name: str) -> Path | None:
+        return self.data_dir / CHOICES_DIR / f"{set_name}.yaml" if self.data_dir else None
+
+    def _load_choice_sets(self, errors: dict[str, str]) -> None:
+        sets: dict[str, dict[str, ParamChoice]] = {}
+        origin: dict[str, dict[str, str]] = {}
+        dirs = [(self.directory / CHOICES_DIR, "repo")]
+        if self.data_dir is not None:
+            dirs.append((self.data_dir / CHOICES_DIR, "added"))
+        for d, kind in dirs:
+            if not d.is_dir():
+                continue
+            for path in sorted(d.glob("*.y*ml")):
+                try:
+                    choices = load_choice_set(path)
+                except FlowError as e:
+                    errors[f"{CHOICES_DIR}/{path.name}"] = "; ".join(e.problems)
+                    continue
+                target = sets.setdefault(path.stem, {})
+                where = origin.setdefault(path.stem, {})
+                for label, choice in choices.items():
+                    if label not in target:          # the repo's entry wins
+                        target[label] = choice
+                        where[label] = kind
+        self.choice_sets, self.choice_origin = sets, origin
+
+    def _resolve_params(self, flow: Flow) -> list[str]:
+        """Merge shared choices into *flow*'s params; returns problems."""
+        if not any(p.choices_from for p in flow.params.values()):
+            return []
+        problems = []
+        params = {}
+        for name, p in flow.params.items():
+            if p.choices_from is None:
+                params[name] = p
+                continue
+            shared = self.choice_sets.get(p.choices_from)
+            if shared is None:
+                problems.append(f"params.{name}: no choice list {CHOICES_DIR}/{p.choices_from}.yaml")
+                continue
+            params[name] = p.model_copy(update={"choices": {**p.choices, **{
+                k: v for k, v in shared.items() if k not in p.choices}}})
+        if problems:
+            return problems
+        problems = _choices_problems(params) or _placeholder_problems(flow.steps, params)
+        if not problems:
+            flow.params = params
+        return problems
+
+    def add_choice(self, set_name: str, label: str, choice: dict[str, Any]) -> None:
+        """Add a choice to a shared set (stored under DATA_DIR) and reload."""
+        path = self._added_path(set_name)
+        if path is None:
+            raise ValueError("no data directory to store added choices in")
+        ParamChoice.model_validate(choice)
+        data: dict[str, Any] = {}
+        if path.is_file():
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        data[label] = choice
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("# Added from Telegram. Safe to edit by hand.\n"
+                       + yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
+                       encoding="utf-8")
+        tmp.replace(path)
+        self.reload()
 
     def reload(self) -> "FlowStore":
         flows: dict[str, Flow] = {}
         errors: dict[str, str] = {}
+        self._load_choice_sets(errors)
         if not self.directory.is_dir():
             errors[str(self.directory)] = "flows directory does not exist"
         else:
@@ -671,6 +796,11 @@ class FlowStore:
                     )
                     continue
                 flows[flow.name] = flow
+            for name, flow in list(flows.items()):
+                problems = self._resolve_params(flow)
+                if problems:
+                    errors[flow.source] = "; ".join(problems)
+                    del flows[name]
             for name, flow in list(flows.items()):
                 if flow.on_cancel is not None and flow.on_cancel not in flows:
                     # A flow that pays must not run without the cleanup it relies on.
