@@ -10,5 +10,8 @@ steps:
   - wait_for: { text: "אמצעי התשלום אושר", timeout_ms: 15000 }
   - click: { resourceId: tvCancelOrder, text: "ביטול הזמנה" }
   - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה" }
-  - sleep: 3000
+  # The app confirms with "ההזמנה בוטלה / חשבונך לא יחויב בסכום העסקה" and a
+  # "הבנתי" button; close it so the next run finds the app's normal screens.
+  - wait_for: { text: "ההזמנה בוטלה", timeout_ms: 15000 }
   - screenshot: {}
+  - click: { text: "הבנתי" }

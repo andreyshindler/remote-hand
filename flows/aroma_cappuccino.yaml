@@ -28,6 +28,9 @@ steps:
   # it by hand worked. So open it like a tap on its icon (it comes back where it
   # was, or shows the splash after a cold start) and use the bottom navigation.
   - launch: { package: "il.co.inmanage.aroma", timeout_ms: 20000 }
+  # A dialog left open from last time (e.g. "ההזמנה בוטלה" with "הבנתי") hides the
+  # bottom navigation from the agent: close it if it is there.
+  - click: { text: "הבנתי", timeout_ms: 3000, retries: 0, optional: true }
   - wait_for: { contentDesc: "תפריט", timeout_ms: 120000, retries: 0 }
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
