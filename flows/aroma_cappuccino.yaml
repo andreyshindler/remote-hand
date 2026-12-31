@@ -21,8 +21,11 @@ schedule:
   enabled: false                  # flip to true once a manual run has worked
 steps:
   - launch: { package: "il.co.inmanage.aroma", fresh: true, timeout_ms: 20000 }
+  # A fresh start shows a loading splash ("ממש עוד שנייה מתחילים", 0-100%) that took
+  # over 40 s on 2026-12-31; wait for the home screen's bottom navigation.
+  - wait_for: { contentDesc: "תפריט", timeout_ms: 120000, retries: 0 }
   # Bottom navigation -> menu -> branch list
-  - click: { contentDesc: "תפריט", timeout_ms: 20000 }
+  - click: { contentDesc: "תפריט" }
   - click: { text: "בחירה", timeout_ms: 20000 }
   - wait_for: { resourceId: tvStoreName, text: "קרית גת" }
   - click: { resourceId: tvPickupTitle, text: "לקחת" }
