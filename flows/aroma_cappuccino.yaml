@@ -34,6 +34,9 @@ steps:
   # A dialog left open from last time (e.g. "ההזמנה בוטלה" with "הבנתי") hides the
   # bottom navigation from the agent: close it if it is there.
   - click: { text: "הבנתי", timeout_ms: 3000, retries: 0, optional: true }
+  # After "הבנתי" the app moves to its home screen a moment later; a tap on "תפריט"
+  # before that is lost (run 8e7ca9b8 on 2026-12-31 ended on the home screen).
+  - sleep: 3000
   - wait_for: { contentDesc: "תפריט", timeout_ms: 120000, retries: 0 }
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
