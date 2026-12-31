@@ -13,7 +13,7 @@
 name: aroma_cappuccino
 description: קפוצ'ינו מארומה קרית גת (לקחת, ארומה קרדיט, ₪14)
 device: tablet
-voice: ["קפוצ'ינו", "קפוצינו", "קפה", "ארומה", "cappuccino"]
+voice: ["קפוצ'ינו", "קפוצינו"]   # only the word cappuccino (both spellings Whisper may write)
 # Cancel in Telegram (or no answer in time) leaves an unpaid order on the
 # "אישור הזמנה" screen; this cancels it in the app right away.
 on_cancel: aroma_cancel
