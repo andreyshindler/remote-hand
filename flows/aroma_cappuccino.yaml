@@ -20,9 +20,11 @@ schedule:
   skip_days: [fri, sat]
   enabled: false                  # flip to true once a manual run has worked
 steps:
-  - launch: { package: "il.co.inmanage.aroma", fresh: true, timeout_ms: 20000 }
-  # A fresh start shows a loading splash ("ממש עוד שנייה מתחילים", 0-100%) that took
-  # over 40 s on 2026-12-31; wait for the home screen's bottom navigation.
+  # Not `fresh`: on 2026-12-31 a fresh relaunch (task cleared while the app was
+  # still running) left Aroma stuck on its loading splash at 55%, while opening
+  # it by hand worked. So open it like a tap on its icon (it comes back where it
+  # was, or shows the splash after a cold start) and use the bottom navigation.
+  - launch: { package: "il.co.inmanage.aroma", timeout_ms: 20000 }
   - wait_for: { contentDesc: "תפריט", timeout_ms: 120000, retries: 0 }
   # Bottom navigation -> menu -> branch list
   - click: { contentDesc: "תפריט" }
