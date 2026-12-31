@@ -1,0 +1,8 @@
+# Helper for "רענן סניפים": scrolls Aroma's branch list one page down.
+name: aroma_branches_scroll
+description: גולל את רשימת הסניפים של ארומה (לסריקת סניפים)
+device: tablet
+rate_limit_minutes: 0
+steps:
+  - scroll: { direction: down, container: { resourceId: lvBranches } }
+  - sleep: 800

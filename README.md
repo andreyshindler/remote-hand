@@ -151,6 +151,14 @@ If the flow has `params`, the message can also name a choice: "קפוצ'ינו �
 The same works as `/run aroma_cappuccino בית קמה` and `POST /flows/{name}/run?branch=...`
 (those two refuse a choice they don't know).
 
+**Aroma branches.** The branch list is shared by the Aroma flows (`choices_from: aroma_branches`
+→ `flows/choices/aroma_branches.yaml`). Say or type **"איזה סניפים"** (or `/branches`) to see
+which branches can be ordered from and which of the 40 nearest are not added yet; tap one to
+add it (stored in the data volume, `data/choices/aroma_branches.yaml`, so deploys keep it).
+**"רענן סניפים"** (or `/branches scan`) makes the tablet open Aroma's branch list and read the
+40 nearest (helper flows `aroma_branches_open` and `aroma_branches_scroll`; nothing is
+ordered). Scan during opening hours: at night the app lists fewer branches.
+
 A flow with `voice_auto: true` skips the Run button: when a message matches only that
 flow, it starts at once and the reply carries a **⏹ Stop** button in case the message was
 misheard. `voice_auto` is only accepted on flows that have a `confirm` step, so the one
@@ -259,6 +267,7 @@ params:                        # optional: values picked per run, used in steps 
     choices:
       Home: { search: "home", voice: ["home"] }
       Beit Kama: { search: "בית קמה", voice: ["בית קמה"] }
+                               # or: choices_from: <set>  (flows/choices/<set>.yaml)
 schedule:                      # optional
   cron: "45 7 * * *"           # min hour day month weekday
   timezone: Asia/Jerusalem

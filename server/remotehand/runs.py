@@ -58,6 +58,7 @@ ConfirmResolvedCb = Callable[[Run, bool, str], Awaitable[None]]
 FollowupFailedCb = Callable[[Run, str, str], Awaitable[None]]
 
 ON_CANCEL_SOURCE = "on_cancel"
+SCAN_SOURCE = "scan"  # helper runs of a branch scan: not announced in Telegram
 ON_CANCEL_DELAY_S = 1.5
 
 
@@ -103,6 +104,7 @@ class RunManager:
         self.listeners = RunListeners()
         self._tasks: set[asyncio.Task] = set()
         self._start_lock = asyncio.Lock()
+        self._waiters: dict[str, list[asyncio.Future]] = {}
         screenshots_dir.mkdir(parents=True, exist_ok=True)
 
     # -- startup -------------------------------------------------------------
@@ -365,6 +367,9 @@ class RunManager:
         if run.screenshot:
             p = self.screenshot_path(run.screenshot)
             image = p.read_bytes() if p else None
+        for fut in self._waiters.pop(run.id, []):
+            if not fut.done():
+                fut.set_result(run)
         for cb in self.listeners.finished:
             self._emit(cb(run, steps, image))
         if self._stopped_at_confirm(active.flow, run):
@@ -392,6 +397,21 @@ class RunManager:
             log.warning("on_cancel flow %s after run %s did not start: %s", flow_name, run.id, e)
             for cb in self.listeners.followup_failed:
                 self._emit(cb(run, flow_name, str(e)))
+
+    async def wait(self, run_id: str, timeout: float | None = None) -> Run:
+        """Wait until run *run_id* has finished and return it.
+        Raises ``asyncio.TimeoutError`` after *timeout* seconds."""
+        run = self.db.get_run(run_id)
+        if run is not None and run.is_final:
+            return run
+        fut = asyncio.get_running_loop().create_future()
+        self._waiters.setdefault(run_id, []).append(fut)
+        try:
+            return await asyncio.wait_for(fut, timeout)
+        finally:
+            waiting = self._waiters.get(run_id)
+            if waiting and fut in waiting:
+                waiting.remove(fut)
 
     # -- control -------------------------------------------------------------
 

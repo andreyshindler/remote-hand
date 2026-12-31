@@ -373,3 +373,118 @@ def test_param_buttons_round_trip(bot):
     assert decode_params(f, code) == {"branch": "צומת בית קמה"}
     assert decode_params(f, encode_params(f, {})) == {}
     assert len(f"vr:{f.name}:{code}".encode()) <= 64
+
+
+# -- Aroma branches -------------------------------------------------------------------
+
+class ReplyMsg(Msg):
+    """A message whose replies can be edited later (the scan's status message)."""
+
+    def __init__(self, text=""):
+        super().__init__()
+        self.text = text
+        self.markups = []
+        self.statuses = []
+
+    async def reply_text(self, text, reply_markup=None, **kw):
+        self.texts.append(text)
+        self.markups.append(reply_markup)
+        st = Status()
+        self.statuses.append(st)
+        return st
+
+
+def _buttons(markup):
+    return [(b.text, b.callback_data) for row in markup.inline_keyboard for b in row]
+
+
+def _catalog(bot):
+    from remotehand import branches as B
+    cat = B.Catalog(dt.datetime.now(dt.timezone.utc), [
+        B.Branch("קרית גת", "כיכר פז 3 , קרית-גת", 1.35),
+        B.Branch("ביג גדרה", "ביג גדרה", 19.72),
+        B.Branch("צומת בית קמה", "תחנת פז , בית קמה", 19.82),
+        B.Branch("סטאר סנטר אשדוד", "וויצמן , אשדוד", 23.72, closed=True),
+    ])
+    B.save_catalog(bot.svc.settings.data_dir, cat)
+    return cat
+
+
+def test_which_branches_before_any_scan(bot):
+    msg = ReplyMsg("איזה סניפים יש?")
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    text = msg.texts[0]
+    assert "✅ אפשר להזמין (17)" in text and "• קרית גת (ברירת מחדל)" in text
+    assert "עוד לא נסרקה" in text
+    assert _buttons(msg.markups[0]) == [("🔄 סרוק סניפים", "bs")]
+
+
+def test_which_branches_lists_and_adds(bot):
+    cat = _catalog(bot)
+    msg = ReplyMsg("אילו סניפים")
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    text = msg.texts[0]
+    assert "• צומת בית קמה · 19.82 ק\"מ" in text
+    assert "• קניון גירון · ❔ לא נמצא בסריקה" in text
+    assert "➕ עוד לא נוספו (2)" in text
+    buttons = _buttons(msg.markups[0])
+    assert buttons[0] == ('➕ ביג גדרה · 19.72 ק"מ', f"ba:{cat.stamp}:1")
+    assert buttons[1][0].endswith("סגור עכשיו") and buttons[-1][1] == "bs"
+
+    q = Query(f"ba:{cat.stamp}:3", text=text)
+    run(bot.on_add_branch(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1)),
+                          ctx()))
+    assert q.answers == ["נוסף ✅"]
+    assert "✅ נוסף סטאר סנטר אשדוד" in q.edits[0] and "קפוצ'ינו בסטאר סנטר" in q.edits[0]
+    assert "➕ עוד לא נוספו (1)" in q.edits[0]
+    f = bot.svc.flows.get("aroma_cappuccino")
+    assert f.params["branch"].choices["סטאר סנטר אשדוד"].field("search") == "סטאר סנטר אשדוד"
+
+    # the new branch is picked by voice right away
+    from remotehand.voice import pick_params
+    assert pick_params(f, "קפוצ'ינו בסטאר סנטר") == {"branch": "סטאר סנטר אשדוד"}
+
+    # a button from an older list, or from someone else, does nothing
+    q = Query("ba:00000:1")
+    run(bot.on_add_branch(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=1)),
+                          ctx()))
+    assert "ישנה" in q.answers[0] and q.edits == []
+    q = Query(f"ba:{cat.stamp}:1")
+    run(bot.on_add_branch(SimpleNamespace(callback_query=q, effective_user=SimpleNamespace(id=99)),
+                          ctx()))
+    assert q.answers == ["Not allowed"] and "ביג גדרה" not in bot.svc.flows.choice_sets["aroma_branches"]
+
+
+def test_scan_branches_from_telegram(bot, monkeypatch):
+    from remotehand import branches as B
+    calls = []
+
+    async def fake_scan(svc, device=None, limit=B.SCAN_LIMIT, progress=None):
+        calls.append(limit)
+        await progress(10)
+        return _catalog(bot)
+
+    monkeypatch.setattr(B, "scan_branches", fake_scan)
+    msg = ReplyMsg("רענן סניפים")
+    run(bot.on_text(SimpleNamespace(effective_message=msg), ctx()))
+    assert calls == [40] and "סורק" in msg.texts[0]
+    status = msg.statuses[0]
+    assert "נקראו 10" in status.edits[0][0]
+    final, markup = status.edits[-1]
+    assert "✅ נסרקו 4 סניפים" in final and "➕ עוד לא נוספו (2)" in final
+
+    async def failing_scan(svc, device=None, limit=40, progress=None):
+        raise B.ScanError("aroma_branches_open failed (step 6): timed out")
+
+    monkeypatch.setattr(B, "scan_branches", failing_scan)
+    msg = ReplyMsg()
+    run(bot.cmd_branches(SimpleNamespace(effective_message=msg), ctx("scan")))
+    assert "❌ סריקת הסניפים נכשלה: aroma_branches_open failed" in msg.statuses[0].edits[-1][0]
+
+
+def test_scan_runs_are_not_announced(bot):
+    run_ = Run(id="r1", flow="aroma_branches_scroll", device="tablet", source="scan",
+               status="success")
+    run(bot.on_run_finished(run_, [], None))
+    run(bot.on_run_started(run_, bot.svc.flows.get("aroma_branches_scroll")))
+    assert bot.sent == []

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import datetime as dt
 import io
@@ -16,13 +17,15 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters,
 )
 
+from . import branches as B
 from .db import Run, StepRecord
 from .devices import DeviceError, DeviceOffline
 from .flows import Flow
-from .runs import ON_CANCEL_SOURCE, RunRejected, as_utc
+from .runs import ON_CANCEL_SOURCE, SCAN_SOURCE, RunRejected, as_utc
 from .uitree import count_nodes, render_outline
 from .voice import (
-    Transcriber, VoiceDisabled, choice_phrases, flow_phrases, match_flows, pick_params, prompt_for,
+    Transcriber, VoiceDisabled, choice_phrases, flow_phrases, match_flows, normalize, pick_params,
+    prompt_for,
 )
 
 if TYPE_CHECKING:
@@ -43,6 +46,7 @@ COMMANDS = [
     ("pause", "Pause all schedules"),
     ("resume", "Resume all schedules"),
     ("reload", "Reload flows from disk"),
+    ("branches", "Aroma branches: which can be ordered, add more"),
     ("help", "Show help"),
 ]
 
@@ -56,6 +60,7 @@ HELP = """RemoteHand bot
 /status – devices, running flow, schedules, recent runs
 /pause, /resume – pause or resume all schedules
 /reload – reload flow files after editing them
+/branches – Aroma branches: which can be ordered, add more (or say "איזה סניפים")
 
 🎙 Send a voice message (or plain text) such as "תזמין לי קפה": the bot picks the
 flow whose `voice:` phrase it hears and asks before running it."""
@@ -104,6 +109,18 @@ def format_run_result(run: Run, steps: list[StepRecord], flow: Flow | None) -> s
     return f"❌ {run.flow} failed\n{head}\n{describe_failure(run, flow)}"
 
 
+ADD_BRANCH_CB = "ba"
+SCAN_BRANCHES_CB = "bs"
+# Words that ask for the branch list / a fresh scan (checked as whole phrases)
+BRANCHES_PHRASES = ["איזה סניפים", "אילו סניפים", "איזה סניף", "רשימת סניפים", "רשימת הסניפים"]
+SCAN_PHRASES = ["רענן סניפים", "רענון סניפים", "סרוק סניפים", "סריקת סניפים"]
+
+
+def _says(text: str, phrases: list[str]) -> bool:
+    norm = f" {normalize(text)} "
+    return any(f" {normalize(p)} " in norm for p in phrases)
+
+
 def param_note(flow: Flow, picked: dict[str, str]) -> str:
     """' · צומת בית קמה' for the parameters of a run (picked or default), or ''."""
     if not flow.params:
@@ -141,6 +158,7 @@ class TelegramBot:
         self.confirm_messages: dict[str, list[tuple[int, int, bool]]] = {}
         # run_id -> (chat_id, message_id) of the message carrying its Stop button
         self.stop_messages: dict[str, tuple[int, int]] = {}
+        self._scan_lock = asyncio.Lock()
 
         only_allowed = filters.User(user_id=list(self.allowed))
         handlers = {
@@ -148,12 +166,16 @@ class TelegramBot:
             "run": self.cmd_run, "screen": self.cmd_screen, "dump": self.cmd_dump,
             "abort": self.cmd_abort, "pause": self.cmd_pause, "resume": self.cmd_resume,
             "status": self.cmd_status, "reload": self.cmd_reload,
+            "branches": self.cmd_branches,
         }
         for name, fn in handlers.items():
             self.app.add_handler(CommandHandler(name, fn, filters=only_allowed))
         self.app.add_handler(CallbackQueryHandler(self.on_callback, pattern=r"^cf:"))
         self.app.add_handler(CallbackQueryHandler(self.on_voice_choice, pattern=rf"^{VOICE_CB}:"))
         self.app.add_handler(CallbackQueryHandler(self.on_stop, pattern=rf"^{STOP_CB}:"))
+        self.app.add_handler(CallbackQueryHandler(self.on_add_branch, pattern=rf"^{ADD_BRANCH_CB}:"))
+        self.app.add_handler(CallbackQueryHandler(self.on_scan_branches,
+                                                  pattern=rf"^{SCAN_BRANCHES_CB}$"))
         self.app.add_handler(MessageHandler((filters.VOICE | filters.AUDIO) & only_allowed, self.on_voice))
         self.app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND & only_allowed, self.on_text))
         self.transcriber = Transcriber(s.voice_model, s.voice_language, s.data_dir, s.voice_threads)
@@ -439,9 +461,15 @@ class TelegramBot:
         has a confirm step, so nothing is bought without Approve); everything else
         waits for a tap.
         """
+        quote = f"🎙 \"{text}\"\n" if heard else ""
+        if _says(text, SCAN_PHRASES):
+            await self.scan_branches(msg, quote, edit)
+            return
+        if _says(text, BRANCHES_PHRASES):
+            await self.show_branches(msg, quote, edit)
+            return
         flows = self.svc.flows.flows
         matches = match_flows(text, flows.values())
-        quote = f"🎙 \"{text}\"\n" if heard else ""
         if len(matches) == 1 and matches[0].flow.voice_auto:
             f = matches[0].flow
             await self._auto_start(msg, f, quote, edit, pick_params(f, text))
@@ -578,8 +606,8 @@ class TelegramBot:
     # -- run listeners -------------------------------------------------------------
 
     async def on_run_started(self, run: Run, flow: Flow) -> None:
-        if run.source in ("telegram", "voice"):
-            return  # the command or button already replied
+        if run.source in ("telegram", "voice", SCAN_SOURCE):
+            return  # the command, button or branch scan already replied
         if run.source == ON_CANCEL_SOURCE:
             await self.broadcast(f"↩️ Running {run.flow} to undo the cancelled run on "
                                  f"{run.device} (run {run.id})")
@@ -600,6 +628,143 @@ class TelegramBot:
         note = f"✅ Approved by {by}" if approved else f"✖️ Cancelled by {by}"
         await self._close_confirm(run.id, note)
 
+    # -- Aroma branches ------------------------------------------------------------
+
+    def branches_view(self, note: str = "") -> tuple[str, InlineKeyboardMarkup]:
+        """The "איזה סניפים" message: configured branches, and scanned ones to add."""
+        store = self.svc.flows
+        choices = store.choice_sets.get(B.CHOICE_SET, {})
+        catalog = B.load_catalog(self.svc.settings.data_dir)
+        matched, missing = B.split_catalog(catalog, choices)
+        defaults = {p.default for f in store.flows.values() for p in f.params.values()
+                    if p.choices_from == B.CHOICE_SET}
+        lines = [f"✅ אפשר להזמין ({len(choices)}):"]
+        for label in choices:
+            b = matched[label]
+            extra = " (ברירת מחדל)" if label in defaults else ""
+            if b is not None:
+                extra += f" · {b.distance_text()}" if b.distance_km is not None else ""
+                if normalize(b.name) != normalize(label):
+                    extra += f" · באפליקציה: {b.name}"
+            elif catalog is not None:
+                extra += " · ❔ לא נמצא בסריקה"
+            lines.append(f"• {label}{extra}")
+        rows: list[list[InlineKeyboardButton]] = []
+        if catalog is None:
+            lines += ["", "עוד לא נסרקה רשימת הסניפים מהאפליקציה.",
+                      "🔄 סריקה פותחת בטאבלט את רשימת הסניפים בארומה וקוראת את "
+                      f"{B.SCAN_LIMIT} הקרובים (דקה-שתיים, לא מזמינה כלום)."]
+        else:
+            when = as_utc(catalog.scanned_at).astimezone(self.tz).strftime("%d.%m %H:%M")
+            lines += ["", f"➕ עוד לא נוספו ({len(missing)}), מתוך {len(catalog.branches)} "
+                          f"הקרובים בסריקה מ-{when}:"]
+            if missing:
+                lines.append("לחץ על סניף כדי להוסיף אותו.")
+            for b in missing:
+                i = catalog.branches.index(b)
+                label = f"➕ {b.name}" + (f" · {b.distance_text()}" if b.distance_km is not None
+                                         else "") + (" · סגור עכשיו" if b.closed else "")
+                rows.append([InlineKeyboardButton(
+                    label[:60], callback_data=f"{ADD_BRANCH_CB}:{catalog.stamp}:{i}")])
+            if any(matched[k] is None for k in choices):
+                lines.append("❔ = השם לא נמצא בין הקרובים: אולי רחוק, ואולי השם שגוי "
+                             "(אז ההזמנה תיעצר בבדיקת הסניף בלי להזמין).")
+        rows.append([InlineKeyboardButton("🔄 סרוק סניפים מחדש" if catalog else "🔄 סרוק סניפים",
+                                          callback_data=SCAN_BRANCHES_CB)])
+        text = (note + "\n\n" if note else "") + "📍 סניפי ארומה\n" + "\n".join(lines)
+        return _clip(text, MESSAGE_LIMIT), InlineKeyboardMarkup(rows)
+
+    async def show_branches(self, msg, quote: str = "", edit=None) -> None:
+        text, markup = self.branches_view()
+        if edit is not None:  # the "transcribing…" message of a voice note
+            await edit.edit_text(quote + text, reply_markup=markup)
+        else:
+            await msg.reply_text(quote + text, reply_markup=markup)
+
+    async def cmd_branches(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        if ctx.args and _says(" ".join(ctx.args), SCAN_PHRASES + ["scan", "refresh"]):
+            await self.scan_branches(update.effective_message)
+        else:
+            await self.show_branches(update.effective_message)
+
+    async def scan_branches(self, msg, quote: str = "", edit=None) -> None:
+        if self._scan_lock.locked():
+            await msg.reply_text(quote + "🔄 סריקת סניפים כבר רצה, רגע…")
+            return
+        async with self._scan_lock:
+            start = quote + (f"🔄 סורק את רשימת הסניפים של ארומה בטאבלט ({B.SCAN_LIMIT} "
+                             "הקרובים, דקה-שתיים). לא מזמין כלום.")
+            if edit is not None:
+                status = edit
+                await status.edit_text(start)
+            else:
+                status = await msg.reply_text(start)
+            last = [0]
+
+            async def progress(n: int) -> None:
+                if n - last[0] >= 8:
+                    last[0] = n
+                    try:
+                        await status.edit_text(start + f"\nנקראו {n} סניפים…")
+                    except TelegramError:
+                        pass
+
+            try:
+                catalog = await B.scan_branches(self.svc, progress=progress)
+            except B.ScanError as e:
+                await status.edit_text(_clip(quote + f"❌ סריקת הסניפים נכשלה: {e}",
+                                             MESSAGE_LIMIT))
+                return
+            text, markup = self.branches_view(f"✅ נסרקו {len(catalog.branches)} סניפים.")
+            await status.edit_text(_clip(quote + text, MESSAGE_LIMIT), reply_markup=markup)
+
+    async def on_scan_branches(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        user = update.effective_user
+        if user is None or user.id not in self.allowed:
+            await q.answer("Not allowed", show_alert=True)
+            return
+        await q.answer("סורק…")
+        await self.scan_branches(q.message)
+
+    async def on_add_branch(self, update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+        q = update.callback_query
+        user = update.effective_user
+        if user is None or user.id not in self.allowed:
+            await q.answer("Not allowed", show_alert=True)
+            return
+        _, stamp, idx = (q.data or "").split(":", 2)
+        catalog = B.load_catalog(self.svc.settings.data_dir)
+        if catalog is None or catalog.stamp != stamp or not idx.isdigit() \
+                or int(idx) >= len(catalog.branches):
+            await q.answer("הרשימה הזאת ישנה: שלח שוב 'איזה סניפים'", show_alert=True)
+            return
+        branch = catalog.branches[int(idx)]
+        store = self.svc.flows
+        choices = store.choice_sets.get(B.CHOICE_SET, {})
+        label = B.configured_label(branch.name, choices)
+        if label is None:
+            others = [b.name for b in catalog.branches] + list(choices)
+            choice = B.suggest_choice(branch, others)
+            try:
+                store.add_choice(B.CHOICE_SET, branch.name, choice)
+            except (ValueError, OSError) as e:
+                await q.answer(f"לא נוסף: {e}", show_alert=True)
+                return
+            self.svc.scheduler.sync()
+            words = " / ".join(choice["voice"])
+            note = f"✅ נוסף {branch.name}. להזמנה: \"קפוצ'ינו ב{choice['voice'][-1]}\" ({words})"
+            for src, err in store.errors.items():
+                note += f"\n⚠️ {src}: {err}"
+        else:
+            note = f"✅ {branch.name} כבר ברשימה ({label})"
+        await q.answer("נוסף ✅")
+        text, markup = self.branches_view(note)
+        try:
+            await q.edit_message_text(text, reply_markup=markup)
+        except TelegramError as e:
+            log.debug("Could not update the branch list: %s", e)
+
     async def on_run_finished(self, run: Run, steps: list[StepRecord], image: bytes | None) -> None:
         stop = self.stop_messages.pop(run.id, None)
         if stop is not None:
@@ -609,6 +774,8 @@ class TelegramBot:
                 log.debug("Could not remove Stop button: %s", e)
         if run.id in self.confirm_messages:
             await self._close_confirm(run.id, "⌛ confirmation closed: the run ended")
+        if run.source == SCAN_SOURCE:
+            return  # the branch scan reports for its helper runs
         text = format_run_result(run, steps, self.svc.flows.get(run.flow))
         await self.broadcast(text, photo=image)
 

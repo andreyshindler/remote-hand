@@ -1,0 +1,25 @@
+# Helper for "רענן סניפים" (refresh branches) in Telegram: opens Aroma's branch
+# list with an empty search, so the server can read the branches nearest to the tablet.
+# It never orders anything. The server then runs aroma_branches_scroll and reads
+# the screen again, until it has 40 branches.
+name: aroma_branches_open
+description: פותח את רשימת הסניפים של ארומה (לסריקת סניפים, לא מזמין)
+device: tablet
+rate_limit_minutes: 0
+steps:
+  - launch: { package: "il.co.inmanage.aroma", timeout_ms: 20000 }
+  # Same start-up clean-up as aroma_cappuccino: an order left on the confirm
+  # screen is cancelled (not paid) and its dialog closed.
+  - click: { resourceId: tvCancelOrder, text: "ביטול הזמנה", timeout_ms: 3000, retries: 0, optional: true }
+  - click: { resourceId: tvCancelOrder, text: "כן, בטלו את ההזמנה", timeout_ms: 3000, retries: 0, optional: true }
+  - click: { text: "הבנתי", timeout_ms: 5000, retries: 0, optional: true }
+  - sleep: 3000
+  - wait_for: { contentDesc: "עמוד הבית", timeout_ms: 120000, retries: 0 }
+  - click: { contentDesc: "עמוד הבית" }
+  - sleep: 2000
+  - click: { contentDesc: "תפריט" }
+  - wait_for: { resourceId: svSearch, timeout_ms: 20000 }
+  # The box keeps the last branch an order typed: empty it to see every branch
+  - set_text: { resourceId: svSearch, value: "", optional: true }
+  - sleep: 2000
+  - wait_for: { resourceId: lvBranches }
